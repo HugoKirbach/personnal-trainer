@@ -41,6 +41,38 @@ export const SCHEDULES = {
   ],
 };
 
+// Sans séances à la maison (et sans salle de muscu) : tout se fait à la salle d'escalade.
+// Bloc, séance de force en salle d'entraînement, voie ; la 5e séance est une grimpe technique très légère.
+export const CLIMB_SCHEDULES = {
+  3: [
+    { day: 0, slot: 'soir', key: 'bloc' },
+    { day: 2, slot: 'soir', key: 'grimpeForce' },
+    { day: 5, slot: 'weekend', key: 'voie' },
+  ],
+  4: [
+    { day: 0, slot: 'soir', key: 'bloc' },
+    { day: 2, slot: 'soir', key: 'grimpeForce' },
+    { day: 4, slot: 'soir', key: 'bloc' },
+    { day: 6, slot: 'weekend', key: 'voie' },
+  ],
+  5: [
+    { day: 0, slot: 'soir', key: 'bloc' },
+    { day: 1, slot: 'midi', key: 'technique' },
+    { day: 2, slot: 'soir', key: 'grimpeForce' },
+    { day: 4, slot: 'soir', key: 'bloc' },
+    { day: 6, slot: 'weekend', key: 'voie' },
+  ],
+};
+
+// Séances à la maison désactivées : ne compte qu'avec l'abonnement escalade (sinon il ne resterait rien).
+export const homeOff = (state) => state.settings.access?.maison === false && !!state.settings.access?.escalade;
+// Programme 100 % salle d'escalade : pas de maison et pas de salle de muscu.
+export const climbOnly = (state) => homeOff(state) && !state.settings.access?.muscu;
+export function scheduleOf(state) {
+  const n = state.settings.sessionsPerWeek;
+  return (climbOnly(state) ? CLIMB_SCHEDULES : SCHEDULES)[n] || SCHEDULES[4];
+}
+
 export const TIPS = {
   escalade: [
     'Poulie : en reprise, privilégie la prise tendue plutôt qu\'arquée sur les petites réglettes.',
@@ -98,6 +130,32 @@ const MOBILITY = {
   note: 'Rotations de nuque lentes, haussements d\'épaules, cercles de bras, chat-vache, rotations thoraciques.',
 };
 
+// Salle d'entraînement de la salle d'escalade (magnésie interdite) : pan à prises bois, échelle HRT
+// (boules, barres caoutchouc, réglettes bois), Smart Board connectée, poutres Clevo et YY Vertical, barre de traction.
+// stage 1 : grosses prises seulement ; 2 : + bacs et plats de la Smart Board ; 3 : + réglette large.
+const ROOM_WARMUP = (stage = 3) => {
+  const labels = [
+    'Traversée du pan bois, grosses prises',
+    'Tirages d\'omoplates à la barre',
+    'Suspension pieds au sol, boules de l\'échelle',
+    'Suspension pieds au sol, barres caoutchouc',
+    ...(stage >= 2 ? ['Smart Board : bacs, pieds au sol', 'Smart Board : plats, pieds au sol'] : []),
+    ...(stage >= 3 ? ['Smart Board ou Clevo : réglette large, pieds au sol'] : []),
+    'Traversée du pan bois, prises moyennes',
+    'Tractions faciles aux barres caoutchouc',
+  ];
+  return {
+    name: 'Échauffement en salle d\'entraînement', info: 'echauffement-salle', label: 'Échauffement',
+    inner: { work: 30, rest: 15, rounds: labels.length }, innerLabels: labels, restAfter: 60,
+    note: `Magnésie interdite dans cette salle : mains propres et sèches. Effort 3 à 5/10, montée progressive${stage < 3 ? ', aucune réglette' : ''}.`,
+  };
+};
+// Suspensions à la poutre : Smart Board (elle mesure la force), Clevo ou YY Vertical.
+// soft : version de reprise, longues suspensions sous-maximales pieds au sol.
+const BOARD = (sets, soft = false) => (soft
+  ? { name: 'Suspensions sous-max (Smart Board)', info: 'poutre', label: 'Poutre', sets, inner: { work: 10, rest: 20, rounds: 5 }, rest: 150, note: 'Réglette 20 mm, prise tendue, pieds au sol : ne charge que 50 à 60 % de ton poids (l\'appli Smart Board affiche la force). Effort 5 à 6/10, jamais d\'échec.' }
+  : { name: 'Poutre (Smart Board, Clevo ou YY)', info: 'poutre', label: 'Poutre', sets, inner: { work: 7, rest: 3, rounds: 6 }, rest: 120, note: 'Réglette 20 mm, prise tendue, pieds au sol si besoin. Effort 6/10 max.' });
+
 const WARMUP_GYM = (seconds, note) => ({ name: 'Échauffement', info: 'echauffement-general', work: seconds, timed: true, restAfter: 30, note });
 const PLANK = (sets, work = 40) => ({ name: 'Gainage : planche', info: 'planche', sets, work, timed: true, rest: 20, note: 'Menton rentré.' });
 const SIDE_PLANK_CIRCUIT = (sets) => ({
@@ -148,6 +206,27 @@ export function weekInfo(date, startYmd) {
   const mult = (cycle === 1 ? FIRST_CYCLE : NEXT_CYCLES)[p];
   return { week, cycle, phase: PHASES[p], phaseIndex: p, mult };
 }
+
+// ---------- Reprise de l'escalade ----------
+// Après une pause, 6 semaines progressives comptées depuis settings.climbRestart (un lundi) :
+// semaines 1-2 réacclimatation (grimpe facile, grosses prises), 3-4 remise en route (premiers essais à la limite),
+// 5-6 retour au niveau (projets, suspensions sous-max). Pas de poutre avant la semaine 5 de reprise, jamais de campus.
+export const REPRISE_WEEKS = 6;
+export const REPRISE_STAGES = [
+  { name: 'Réacclimatation', weeks: [1, 2], mult: [0.7, 0.8], note: 'Grimpe facile et propre sur grosses prises : tendons et peau se réhabituent. Pas de projet, pas de poutre, pas de campus.' },
+  { name: 'Remise en route', weeks: [3, 4], mult: [0.85, 0.9], note: 'Blocs au niveau et premiers essais à ta limite, toujours sans poutre.' },
+  { name: 'Retour au niveau', weeks: [5, 6], mult: [0.9, 1], note: 'Projets et suspensions sous-max à la Smart Board, pieds au sol.' },
+];
+// Semaine de reprise (1 à 6) à une date, ou null hors reprise.
+export function repriseWeek(state, date) {
+  const from = state.settings.climbRestart;
+  if (!from || !state.settings.access?.escalade) return null;
+  const diff = Math.round((mondayOf(date) - parseYmd(from)) / 86400000);
+  if (diff < 0) return null;
+  const w = Math.floor(diff / 7) + 1;
+  return w <= REPRISE_WEEKS ? w : null;
+}
+export const repriseStage = (w) => (w ? REPRISE_STAGES.findIndex((x) => x.weeks.includes(w)) + 1 : 0);
 
 // ---------- Plan de saison vers un objectif ----------
 // Les cycles de 4 semaines deviennent des blocs qui s'enchaînent jusqu'à la date visée,
@@ -318,7 +397,7 @@ export function weekKey(date) {
 
 // Séances d'une semaine, en tenant compte des déplacements faits par l'utilisateur.
 export function weekSessions(monday, state) {
-  const sched = SCHEDULES[state.settings.sessionsPerWeek] || SCHEDULES[4];
+  const sched = scheduleOf(state);
   const moves = state.moves[ymd(monday)] || {};
   return sched.map((s, i) => {
     const day = moves[i] ?? s.day;
@@ -326,7 +405,7 @@ export function weekSessions(monday, state) {
     date.setDate(date.getDate() + day);
     const id = `${ymd(date)}#${i}`;
     const slot = day >= 5 ? 'weekend' : (state.slots?.[id] ?? s.slot);
-    const express = !!state.express?.[id];
+    const express = !homeOff(state) && !!state.express?.[id]; // l'express se fait à la maison
     const gymable = !express && resolveKey(s.key, withGym(state)) !== resolveKey(s.key, state);
     const gym = gymable && !!state.gymDays?.[id];
     return { ...buildSession(s.key, date, gym ? withGym(state) : state, express, state.durations?.[id]), index: i, day, slot, time: state.settings.times[slot], date: ymd(date), gym, gymable };
@@ -336,7 +415,7 @@ export function weekSessions(monday, state) {
 // Passe une séance de semaine du midi au soir (ou l'inverse), pour ce jour-là seulement.
 export function setSlot(state, id, slot) {
   const [date, i] = id.split('#');
-  const sched = SCHEDULES[state.settings.sessionsPerWeek] || SCHEDULES[4];
+  const sched = scheduleOf(state);
   state.slots = { ...(state.slots || {}) };
   if (sched[Number(i)]?.slot === slot) delete state.slots[id];
   else state.slots[id] = slot;
@@ -391,7 +470,7 @@ export function resolveKey(key, state, express = false) {
   if (TEMPLATES[key].home) return key;
   // Pas de course : fractionné sur vélo ou rameur en salle, sinon circuit cardio à la maison.
   if (type === 'cardio' && !runs) return access.muscu ? 'fractionneVelo' : 'cardioMaison';
-  if (type === 'escalade' && !access.escalade) return key === 'bloc' ? 'blocMaison' : 'voieMaison';
+  if (type === 'escalade' && !access.escalade) return key === 'voie' ? 'voieMaison' : 'blocMaison';
   if (type === 'muscu' && !access.muscu) return `${key}Maison`;
   return key;
 }
@@ -706,7 +785,7 @@ function applyForm(items, level, { type, home, deload, notes }) {
 
 // ---------- Séance à la durée choisie ----------
 export const DURATION_CHOICES = [20, 30, 45, 60];
-const WARMUPS = ['mobilite', 'echauffement-general', 'grimpe-echauffement'];
+const WARMUPS = ['mobilite', 'echauffement-general', 'grimpe-echauffement', 'echauffement-salle'];
 const firstInfo = (e) => [].concat(e.info || [])[0] || '';
 const isCooldown = (e) => /etirements/.test(firstInfo(e)) || e.name === 'Retour au calme';
 
@@ -770,17 +849,22 @@ const PAIN_FALLBACK = { name: 'Mobilité douce et étirements', info: 'etirement
 export function buildSession(key, date, state, express = false, minutes = null) {
   const info = weekInfo(date, state.settings.startDate);
   const a = state.adapt;
-  const variant = resolveKey(key, state, express);
+  let variant = resolveKey(key, state, express);
+  // Reprise de l'escalade : les séances en salle d'escalade suivent les 6 semaines progressives.
+  const rw = TEMPLATES[variant].type === 'escalade' && !TEMPLATES[variant].home ? repriseWeek(state, date) : null;
+  if (rw && TEMPLATES[`${variant}Reprise`]) variant = `${variant}Reprise`;
   const t = TEMPLATES[variant];
   const type = t.type;
-  const block = blockAt(seasonPlans(state), info.week);
-  const f = info.mult * (block?.mult ?? 1) * (a[type] ?? 1);
+  const block = rw ? null : blockAt(seasonPlans(state), info.week);
+  const stage = repriseStage(rw);
+  const f = (rw ? REPRISE_STAGES[stage - 1].mult[REPRISE_STAGES[stage - 1].weeks.indexOf(rw)] : info.mult * (block?.mult ?? 1)) * (a[type] ?? 1);
   const bench = latestBench(state);
   const p = prescriptions(bench);
   const runs = state.settings.access?.course !== false;
-  const ctx = { f, info, p, sore: () => soreZones(state, ymd(date)), g: a.gradeIdx, lv: (i) => withLevels(state.settings, grade(i)), run: runs, block: block?.phase ?? null, sets: (n) => clamp(Math.round(n * f), 1, n + 2) };
+  const ctx = { f, info, p, sore: () => soreZones(state, ymd(date)), g: a.gradeIdx, lv: (i) => withLevels(state.settings, grade(i)), run: runs, block: block?.phase ?? null, reprise: rw, stage, only: climbOnly(state), sets: (n) => clamp(Math.round(n * f), 1, n + 2) };
   const raw = t.build(ctx).filter(Boolean);
   const notes = raw.filter((e) => e.kind === 'note').map((e) => e.text);
+  if (rw) notes.unshift(`Reprise escalade, semaine ${rw}/${REPRISE_WEEKS} (${REPRISE_STAGES[stage - 1].name.toLowerCase()}) : ${REPRISE_STAGES[stage - 1].note}`);
   if (block?.goalWeek && type === 'escalade' && !t.reference) notes.unshift(`Semaine objectif : tu es frais, c'est le moment de tenter ${block.goals.map((g) => `ton ${goalLabel(g)}`).join(' et ')} !`);
   else if (block?.phase === 'performance' && type === 'escalade' && !t.home) notes.unshift('Bloc performance : commence par tes projets, quand tu es frais.');
   const day = ymd(date);
@@ -825,7 +909,7 @@ export function buildSession(key, date, state, express = false, minutes = null) 
   const totalSeconds = sessionSeconds(exercises);
   return {
     key, variant, type, express, home: !!t.home, run: !!t.run, reference: !!t.reference, bonus: !!t.bonus, mobility: !!t.mobility, form, notes,
-    title: typeof t.title === 'function' ? t.title(ctx) : t.title, duration: durationLabel(totalSeconds), totalSeconds, fullSeconds, minutes: fit, phase: info.phase, week: info.week, block, exercises,
+    reprise: rw, title: typeof t.title === 'function' ? t.title(ctx) : t.title, duration: durationLabel(totalSeconds), totalSeconds, fullSeconds, minutes: fit, phase: info.phase, week: info.week, block, exercises,
   };
 }
 
@@ -1036,20 +1120,22 @@ export function detenteSession(date, state) {
 const TEMPLATES = {
   bloc: {
     type: 'escalade', title: 'Escalade bloc', restAfter: 120,
-    build: ({ info, g, lv, sets, block }) => {
+    build: ({ info, g, lv, sets, block, only }) => {
       const easy = info.phaseIndex === 3 || block === 'affutage';
       const hard = block === 'force' || block === 'performance';
       return [
         MOBILITY,
-        { name: 'Montée en température', info: 'grimpe-echauffement', work: 600, timed: true, note: `6 à 8 blocs faciles (niveau ~${lv(g - 3)}), grimpés lentement et proprement.` },
+        ROOM_WARMUP(info.week >= 5 ? 3 : 2),
+        { name: 'Montée en température', info: 'grimpe-echauffement', work: 420, timed: true, note: `5 à 6 blocs faciles (niveau ~${lv(g - 3)}), grimpés lentement et proprement.` },
         block === 'endurance'
           ? { name: '4 × 4 en bloc', info: '4x4', sets: sets(3), reps: '4 blocs faciles enchaînés', work: 300, rest: 240, note: `Niveau ~${lv(g - 3)}, sans repos entre les 4 blocs.` }
           : { name: 'Blocs au niveau', info: 'bloc-niveau', sets: sets(block === 'base' ? 6 : hard ? 4 : 5), reps: '2 à 3 essais', work: 150, rest: 180, unit: 'blocs', note: `Un bloc différent à chaque fois, autour de ${lv(g - 1)}.` },
         easy
           ? { name: `Séance technique (${info.phaseIndex === 3 ? 'décharge' : 'affûtage'})`, info: 'technique-pieds', work: 900, timed: true, note: 'Pas de projet cette semaine : blocs faciles en cherchant le geste parfait, pieds silencieux.' }
           : { name: block === 'performance' ? 'Projets' : 'Projet', info: 'projet', sets: sets(hard ? 7 : block === 'base' ? 4 : 6), reps: '1 essai', work: 60, rest: 240, unit: 'essais', note: block === 'performance' ? `Tes projets (~${lv(g)} à ${lv(g + 1)}) : essais complets, 4 min de repos.` : `1 ou 2 blocs à ta limite (~${lv(g)}).` },
-        info.week >= 5 && !easy
-          ? { name: 'Poutre douce (salle d\'escalade)', info: 'poutre', label: 'Poutre', sets: sets(block === 'force' ? 6 : 5), inner: { work: 7, rest: 3, rounds: 6 }, rest: 120, note: 'Réglette 20 mm, prise tendue, pieds au sol si besoin. Effort 6/10 max.' }
+        // Programme 100 % salle d'escalade : la poutre est dans la séance de force, pas deux fois par semaine.
+        info.week >= 5 && !easy && !only
+          ? BOARD(sets(block === 'force' ? 6 : 5))
           : info.week < 5 ? { kind: 'note', text: 'Pas de poutre avant la semaine 5 : on laisse tes poulies se réhabituer à la grimpe.' } : null,
         { name: 'Retour au calme', info: 'etirements-grimpe', work: 300, timed: true, note: 'Étirements doux des avant-bras et des doigts, nuque, dos.' },
       ];
@@ -1064,7 +1150,8 @@ const TEMPLATES = {
       const last = block === 'endurance' ? '4x4' : (block === 'force' || block === 'performance') && !easy ? 'projet' : block ? 'continuite' : info.phaseIndex === 2 ? '4x4' : 'continuite';
       return [
         MOBILITY,
-        { name: 'Voies d\'échauffement', info: 'grimpe-echauffement', sets: 3, reps: 'voie facile', work: 240, rest: 90, unit: 'voies', note: `Niveau ~${grade(g - 3)}.` },
+        ROOM_WARMUP(info.week >= 5 ? 3 : 2),
+        { name: 'Voies d\'échauffement', info: 'grimpe-echauffement', sets: 2, reps: 'voie facile', work: 240, rest: 90, unit: 'voies', note: `Niveau ~${grade(g - 3)}.` },
         { name: 'Pyramide', info: 'pyramide-voie', sets: pyramid.length, setLabels: pyramid, work: 300, rest: 240, unit: 'voies', note: 'Repère repos et clippages avant de partir.' },
         {
           '4x4': { name: 'Endurance : 4 × 4', info: '4x4', sets: sets(3), reps: '4 voies faciles enchaînées', work: 480, rest: 240, note: `Niveau ~${grade(g - 4)}, sans repos entre les 4 voies.` },
@@ -1074,6 +1161,79 @@ const TEMPLATES = {
         { name: 'Retour au calme', info: 'etirements-grimpe', work: 420, timed: true, note: 'Une voie très facile en souplesse, puis étirements avant-bras, nuque et dos.' },
       ];
     },
+  },
+  // ---------- Reprise de l'escalade (6 semaines, voir REPRISE_STAGES) ----------
+  blocReprise: {
+    type: 'escalade', title: ({ stage }) => `Escalade bloc · reprise ${stage || 1}/3`, restAfter: 120,
+    build: ({ stage: st, reprise, g, lv, sets, only }) => { const stage = st || 1; return [
+      MOBILITY,
+      ROOM_WARMUP(stage),
+      { name: 'Montée en température', info: 'grimpe-echauffement', work: 480, timed: true, note: `6 à 8 blocs faciles (~${lv(g - 3)}), lents et silencieux.` },
+      stage === 1
+        ? { name: 'Blocs faciles en volume', info: 'bloc-niveau', sets: sets(7), reps: '1 à 2 essais', work: 120, rest: 120, unit: 'blocs', note: `Autour de ${lv(g - 2)} : des blocs qui passent en 1 ou 2 essais. Grosses prises plutôt que réglettes, pas de jetés.` }
+        : { name: 'Blocs au niveau', info: 'bloc-niveau', sets: sets(stage === 2 ? 6 : 5), reps: '2 à 3 essais', work: 150, rest: 180, unit: 'blocs', note: `Un bloc différent à chaque fois, autour de ${lv(g - 1)}.` },
+      stage === 1
+        ? { name: 'Technique : pieds silencieux', info: 'technique-pieds', work: 600, timed: true, note: `Blocs faciles (~${lv(g - 3)}) montés puis désescaladés, pieds posés sans bruit.` }
+        : { name: stage === 2 ? 'Premiers essais à ta limite' : 'Projet', info: 'projet', sets: sets(stage === 2 ? 4 : 5), reps: '1 essai', work: 60, rest: 240, unit: 'essais', note: stage === 2 ? `Un bloc ~${lv(g)}. S'il ne passe pas en 4 essais, garde-le pour la semaine prochaine.` : `1 ou 2 blocs à ta limite (~${lv(g)} à ${lv(g + 1)}), 4 min de repos.` },
+      stage === 3 && !only
+        ? BOARD(sets(reprise === 5 ? 3 : 4), true)
+        : stage < 3 ? { kind: 'note', text: `Pas de poutre avant la semaine 5 de reprise : Smart Board et poutres seulement en échauffement, pieds au sol. Pas de campus à l'échelle.` } : null,
+      { name: 'Retour au calme', info: 'etirements-grimpe', work: 300, timed: true, note: 'Étirements doux des avant-bras et des doigts, nuque, dos.' },
+    ]; },
+  },
+  voieReprise: {
+    type: 'escalade', title: ({ stage }) => `Escalade voie · reprise ${stage || 1}/3`, restAfter: 120,
+    build: ({ stage: st, g, sets }) => {
+      const stage = st || 1;
+      const pyramid = (stage === 1 ? [g - 3, g - 3, g - 2, g - 2] : stage === 2 ? [g - 3, g - 2, g - 2, g - 1] : [g - 2, g - 2, g - 1, g - 1, g]).map((x) => grade(x));
+      return [
+        MOBILITY,
+        ROOM_WARMUP(stage),
+        { name: 'Voies d\'échauffement', info: 'grimpe-echauffement', sets: 2, reps: 'voie facile', work: 240, rest: 90, unit: 'voies', note: `Niveau ~${grade(g - 4)}.` },
+        { name: stage === 1 ? 'Voies faciles' : 'Pyramide', info: 'pyramide-voie', sets: pyramid.length, setLabels: pyramid, work: 300, rest: stage === 1 ? 180 : 240, unit: 'voies', note: stage === 1 ? 'Grimpe fluide, en respirant, sans te bloquer sur les prises.' : 'Repère repos et clippages avant de partir.' },
+        stage === 3
+          ? { name: 'Endurance : 4 × 4', info: '4x4', sets: sets(2), reps: '4 voies faciles enchaînées', work: 480, rest: 300, note: `Niveau ~${grade(g - 4)}, sans repos entre les 4 voies.` }
+          : { name: 'Continuité', info: 'continuite', sets: sets(stage === 1 ? 2 : 3), reps: 'voie facile montée, désescaladée puis remontée', work: 420, rest: 300, note: `Niveau ~${grade(g - 4)}, sans toucher le sol.` },
+        { name: 'Retour au calme', info: 'etirements-grimpe', work: 420, timed: true, note: 'Une voie très facile en souplesse, puis étirements avant-bras, nuque et dos.' },
+      ];
+    },
+  },
+  // Force en salle d'entraînement (programme sans séances à la maison) : pan bois, échelle HRT, poutres, barre.
+  grimpeForce: {
+    type: 'escalade', title: 'Escalade : force en salle d\'entraînement', restAfter: 90,
+    build: ({ info, stage, reprise, g, lv, sets, p, block }) => {
+      const easy = info.phaseIndex === 3 || block === 'affutage';
+      const board = reprise ? stage === 3 : info.week >= 5 && !easy;
+      return [
+        MOBILITY,
+        ROOM_WARMUP(reprise ? stage : 3),
+        { name: 'Montée en température', info: 'grimpe-echauffement', work: 360, timed: true, note: `4 à 5 blocs faciles (~${lv(g - 3)}).` },
+        board
+          ? BOARD(sets(reprise ? (reprise === 5 ? 3 : 4) : block === 'force' ? 6 : 5), !!reprise)
+          : { kind: 'note', text: reprise ? 'Pas de poutre avant la semaine 5 de reprise : tes doigts travaillent sur le pan.' : info.week < 5 ? 'Pas de poutre avant la semaine 5 : on laisse tes poulies se réhabituer à la grimpe.' : 'Semaine légère : pas de poutre.' },
+        stage === 1
+          ? { name: 'Grimpe continue au pan bois', info: 'continuite', sets: sets(3), work: 240, timed: true, rest: 180, note: 'Grosses prises, sans toucher le sol, pieds sur toutes les prises. Effort 5/10, tu dois pouvoir parler.' }
+          : { name: '4 × 4 au pan bois', info: '4x4', sets: sets(3), reps: '4 passages enchaînés', work: 240, rest: 180, note: 'Un passage de 8 à 10 mouvements sur les prises bois, 4 fois sans descendre longtemps. Prises moyennes, pas de réglettes.' },
+        { name: 'Tractions aux barres caoutchouc', info: 'tractions', sets: sets(4), reps: p.pullReps, work: 30, rest: 120, note: 'Échelle HRT ou barre de traction. Amplitude complète, sans élan. Pas de campus.' },
+        { name: 'Relevés de genoux suspendu', info: 'releves-genoux', sets: sets(3), reps: '8 à 10', work: 30, rest: 60, note: 'À la barre de traction, sans balancer.' },
+        { name: 'Pompes', info: 'pompes', sets: sets(3), reps: p.pushReps, work: 35, rest: 60, note: 'Antagonistes des tractions.' },
+        PLANK(sets(3), p.plank),
+        { name: 'Retour au calme', info: 'etirements-grimpe', work: 300, timed: true, note: 'Étirements avant-bras, pectoraux, nuque et dos.' },
+      ];
+    },
+  },
+  // Grimpe technique très légère (5e séance du programme 100 % salle d'escalade).
+  technique: {
+    type: 'escalade', title: 'Escalade : technique facile', restAfter: 90,
+    build: ({ g, lv, stage }) => [
+      MOBILITY,
+      ROOM_WARMUP(Math.min(stage || 3, 2)),
+      { name: 'Technique : pieds silencieux', info: 'technique-pieds', work: 900, timed: true, note: `Blocs faciles (~${lv(g - 3)}), chaque pied posé sans bruit.` },
+      { name: 'Montée et désescalade', info: 'grimpe-echauffement', sets: 4, reps: 'bloc facile monté puis désescaladé', work: 120, rest: 90, unit: 'blocs', note: `Niveau ~${lv(g - 3)}.` },
+      { name: 'Grimpe continue au pan bois', info: 'continuite', sets: 2, work: 240, timed: true, rest: 180, note: 'Grosses prises, effort 4 à 5/10.' },
+      { kind: 'note', text: `Séance légère, au lendemain du bloc : rien au-dessus de ~${lv(g - 2)}, pas de réglettes ni de poutre.` },
+      { name: 'Retour au calme', info: 'etirements-grimpe', work: 300, timed: true, note: 'Étirements doux des avant-bras, nuque et dos.' },
+    ],
   },
   haut: {
     type: 'muscu', title: 'Muscu haut du corps et gainage', restAfter: 90,

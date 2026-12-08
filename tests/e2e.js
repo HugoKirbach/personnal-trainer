@@ -142,6 +142,23 @@ try {
   await page.check('input[name=accessMuscu]');
   await page.click('[data-form="settings"] button.primary');
   await page.click('nav [data-go="today"]');
+  check((await page.textContent(`${PLAN} h2`)).includes('reprise 1/3'), 'abonnement escalade repris : séance de reprise');
+  check((await page.textContent(PLAN)).includes('Magnésie interdite'), 'échauffement en salle d\'entraînement');
+  // Sans séances à la maison ni salle de muscu : tout à la salle d'escalade.
+  await page.click('.top-settings');
+  await page.uncheck('input[name=accessMuscu]');
+  await page.uncheck('input[name=accessMaison]');
+  await page.click('[data-form="settings"] button.primary');
+  await page.click('nav [data-go="week"]');
+  check(!(await page.textContent('#main')).includes('Maison'), 'planning sans séance à la maison');
+  check((await page.textContent('#main')).includes('force en salle d\'entraînement'), 'séance de force en salle d\'entraînement');
+  // Retour au programme normal pour la suite du parcours.
+  await page.click('.top-settings');
+  await page.check('input[name=accessMuscu]');
+  await page.check('input[name=accessMaison]');
+  await page.fill('input[name=climbRestart]', '');
+  await page.click('[data-form="settings"] button.primary');
+  await page.click('nav [data-go="today"]');
   check((await page.textContent(`${PLAN} h2`)).includes('Escalade bloc'), 'avec abonnement : séance de bloc');
   check(/au total/.test(await page.textContent(`${PLAN} .total`)), 'temps total affiché');
   check((await page.textContent('.ex-meta >> nth=0')).includes('de repos avant l\'exercice suivant'), 'repos entre exercices affiché');
@@ -253,7 +270,7 @@ try {
 
   // Coche un exercice et lance le chrono depuis la séance.
   await page.check('.exercises input[type=checkbox] >> nth=0');
-  await page.click(`${PLAN} .exercises [data-timer] >> nth=2`);
+  await page.click(`${PLAN} .exercises [data-timer] >> nth=3`);
   await page.waitForSelector('.timer-face');
   check((await page.textContent('#tdisplay')) === '03:00', 'minuteur de repos chargé à 3 min');
   await shot('2-chrono');
