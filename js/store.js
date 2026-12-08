@@ -16,7 +16,7 @@ export function defaults() {
       voice: true,
       notifications: false,
       reminderMinutes: 30,
-      access: { escalade: false, muscu: false, course: true },
+      access: { escalade: false, muscu: false, course: true, maison: true },
       goals: {},
       gyms: structuredClone(DEFAULT_GYMS),
     },

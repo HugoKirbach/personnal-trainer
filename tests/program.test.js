@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { benchDue, latestBench, prescriptions, referenceSession, vmaFromCooper, durationLabel, fmtDuration, resolveKey, SCHEDULES, TEMPLATE_KEYS, adapt, buildSession, mondayOf, weekInfo, weekSessions, ymd, parseYmd, activePains, addPains, healPain, strainOf, ZONES, absSession, recordBench, formLevel, setForm, routineSession, setSlot, setSwap, swapChoices, SWAP_INFOS, DURATION_CHOICES, allocateBlocks, seasonPlans, blockAt, seasonStatus, withLevels, nearestLevel, DEFAULT_GYMS, goalGrade, statGrade, planningMonday, moveSession, setGymDay } from '../js/program.js';
+import { benchDue, latestBench, prescriptions, referenceSession, vmaFromCooper, durationLabel, fmtDuration, resolveKey, SCHEDULES, TEMPLATE_KEYS, adapt, buildSession, mondayOf, weekInfo, weekSessions, ymd, parseYmd, activePains, addPains, healPain, strainOf, ZONES, absSession, recordBench, formLevel, setForm, routineSession, setSlot, setSwap, swapChoices, SWAP_INFOS, DURATION_CHOICES, allocateBlocks, seasonPlans, blockAt, seasonStatus, withLevels, nearestLevel, DEFAULT_GYMS, goalGrade, statGrade, planningMonday, moveSession, setGymDay, repriseWeek } from '../js/program.js';
 
 const baseState = () => ({
   settings: { sessionsPerWeek: 4, startDate: '2026-10-26', times: { midi: '12:15', soir: '18:00', weekend: '10:00' }, access: { escalade: true, muscu: true } },
@@ -747,4 +747,54 @@ test('parcours détente : zones proposées selon les dernières séances, puis c
   const before = JSON.stringify(st.adapt);
   adapt(st, { type: 'muscu', key: 'detente', mobility: true, feeling: 'facile', completed: true });
   assert.equal(JSON.stringify(st.adapt), before);
+});
+
+// ---------- Reprise de l'escalade et programme sans séances à la maison ----------
+const climbState = (over = {}) => ({
+  ...baseState(),
+  settings: { ...baseState().settings, climbRestart: '2026-12-07', access: { escalade: true, muscu: false, course: true, maison: false }, ...over },
+});
+
+test('reprise : 6 semaines progressives, ni poutre ni projet au début, poutre sous-max en semaine 5', () => {
+  const st = climbState();
+  assert.equal(repriseWeek(st, parseYmd('2026-12-09')), 1);
+  assert.equal(repriseWeek(st, parseYmd('2027-01-11')), 6);
+  assert.equal(repriseWeek(st, parseYmd('2027-01-18')), null);
+  const w1 = buildSession('bloc', parseYmd('2026-12-07'), climbState({ access: { escalade: true, muscu: true } }));
+  assert.equal(w1.variant, 'blocReprise');
+  assert.ok(!w1.exercises.some((e) => ['poutre', 'projet'].includes(e.info)), 'semaine 1 : ni poutre ni projet');
+  assert.ok(w1.notes.some((n) => n.includes('semaine 1/6')));
+  const warm = w1.exercises.find((e) => e.info === 'echauffement-salle');
+  assert.ok(warm && !warm.innerLabels.some((l) => /réglette|Smart Board/.test(l)), 'semaine 1 : échauffement sur grosses prises');
+  const w3 = buildSession('bloc', parseYmd('2026-12-21'), climbState({ access: { escalade: true, muscu: true } }));
+  assert.ok(w3.exercises.some((e) => e.info === 'projet') && !w3.exercises.some((e) => e.info === 'poutre'));
+  const w5 = buildSession('bloc', parseYmd('2027-01-04'), climbState({ access: { escalade: true, muscu: true } }));
+  const board = w5.exercises.find((e) => e.info === 'poutre');
+  assert.ok(board && board.inner.work === 10, 'semaine 5 : suspensions sous-max');
+  assert.equal(buildSession('bloc', parseYmd('2027-01-18'), st).variant, 'bloc', 'après 6 semaines : programme normal');
+  // Sans abonnement escalade, pas de reprise.
+  assert.equal(repriseWeek(climbState({ access: { escalade: false } }), parseYmd('2026-12-09')), null);
+});
+
+test('sans séances à la maison : tout le programme se fait à la salle d\'escalade', () => {
+  for (const n of [3, 4, 5]) {
+    const st = climbState({ sessionsPerWeek: n });
+    st.express = {};
+    const list = weekSessions(parseYmd('2027-01-18'), st);
+    assert.equal(list.length, n);
+    assert.ok(list.every((x) => x.type === 'escalade' && !x.home), `${n} séances en salle`);
+    st.express[`${list[0].date}#0`] = true;
+    assert.ok(!weekSessions(parseYmd('2027-01-18'), st)[0].express, 'pas d\'express maison');
+    // Escalade deux jours de suite seulement autour de la séance technique, très légère.
+    const days = list.filter((x) => x.key !== 'technique').map((x) => x.day).sort();
+    for (let i = 1; i < days.length; i++) assert.ok(days[i] - days[i - 1] > 1);
+    // Une seule séance avec poutre par semaine.
+    assert.ok(list.filter((x) => x.exercises.some((e) => e.info === 'poutre')).length <= 1);
+  }
+  // Avec la salle de muscu : répartition habituelle, aucune version maison.
+  const gym = climbState({ access: { escalade: true, muscu: true, course: false, maison: false }, sessionsPerWeek: 5 });
+  assert.ok(weekSessions(parseYmd('2027-01-18'), gym).every((x) => !x.home));
+  // Sans abonnement escalade, le réglage ne vide pas le programme.
+  const none = climbState({ access: { escalade: false, muscu: false, maison: false } });
+  assert.ok(weekSessions(parseYmd('2027-01-18'), none).every((x) => x.home));
 });

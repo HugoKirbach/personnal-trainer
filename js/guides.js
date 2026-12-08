@@ -48,14 +48,24 @@ export const GUIDES = {
     errors: ['Regarder la prise suivante avant que le pied soit posé.'],
   },
   poutre: {
-    title: 'Suspensions à la poutre', query: 'poutre escalade suspension prise tendue débutant',
+    title: 'Suspensions à la poutre', query: 'poutre escalade suspension prise tendue pieds au sol',
     steps: [
-      'Réglette d\'environ 20 mm, prise tendue : doigts ouverts, pouce libre.',
-      'Épaules engagées, bras légèrement fléchis, pieds au sol ou sur une chaise pour alléger.',
-      '7 s suspendu, 3 s de repos, 6 fois, puis repos de la série.',
+      'Smart Board, poutre Clevo ou YY Vertical de la salle d\'entraînement : réglette d\'environ 20 mm, prise tendue (doigts ouverts, pouce libre).',
+      'Épaules engagées, bras légèrement fléchis. Pieds au sol (ou sur une chaise) pour ne charger qu\'une partie de ton poids : la Smart Board affiche la force dans son appli.',
+      'Suis le chrono : suspension, repos court, puis repos de la série. Pas de magnésie dans cette salle : mains propres et sèches.',
     ],
-    errors: ['Prise arquée (doigts repliés à 90°) : trop de charge sur les poulies en reprise.', 'Chercher l\'échec : reste à 6/10 d\'effort.'],
+    errors: ['Prise arquée (doigts repliés à 90°) : trop de charge sur les poulies en reprise.', 'Chercher l\'échec : reste à 6/10 d\'effort.', 'Passer à l\'échelle de campus : pas de lancers sans pieds pendant la reprise.'],
     tip: 'Ta poulie a déjà été touchée : à la moindre douleur dans un doigt, arrête la séance.',
+  },
+  'echauffement-salle': {
+    title: 'Échauffement en salle d\'entraînement', query: 'échauffement doigts escalade poutre pieds au sol progressif',
+    steps: [
+      'Pan à prises bois : traversées lentes, d\'abord sur les grosses prises, pieds sur toutes les prises.',
+      'Barre de traction et échelle HRT : tirages d\'omoplates, puis suspensions pieds au sol aux boules et aux barres caoutchouc.',
+      'Smart Board quand le programme le prévoit : bacs, puis plats, puis réglette large, toujours pieds au sol et sans forcer.',
+      'Termine par quelques tractions faciles. Pas de magnésie : mains propres et sèches.',
+    ],
+    errors: ['Commencer par les petites prises ou les boules à froid.', 'Utiliser l\'échelle en campus (sans pieds) : réservé bien plus tard.'],
   },
   'etirements-grimpe': {
     title: 'Retour au calme du grimpeur', query: 'étirements avant-bras doigts escalade après séance',

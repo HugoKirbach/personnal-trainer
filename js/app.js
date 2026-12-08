@@ -1,5 +1,5 @@
 import {
-  BENCH_TESTS, BLOCKS, DAYS, DURATION_CHOICES, FORM_LABELS, FORM_QUESTIONS, GRADES, TYPES, SCHEDULES, ZONES, absSession, activePains, adapt, addPains, benchDue, benchSummary,
+  BENCH_TESTS, BLOCKS, DAYS, DURATION_CHOICES, FORM_LABELS, FORM_QUESTIONS, GRADES, TYPES, REPRISE_WEEKS, ZONES, homeOff, scheduleOf, repriseWeek, absSession, activePains, adapt, addPains, benchDue, benchSummary,
   SORE_ZONES, buildSession, detenteSession, durationLabel, fmtDuration, formLevel, healPain, mondayOf, moveSession, parseYmd, planningMonday, recordBench, referenceSession, routineSession, sessionsOn, setForm, setGymDay, setSlot, setSore, setSwap, soreZones, swapChoices, tipFor,
   SCALE, blockAt, goalGrade, goalLabel, gradeTag, gymOf, levelGrade, nearestLevel, recentMax, seasonPlans, seasonStatus, statGrade, weekInfo, weekSessions, withLevels, ymd,
 } from './program.js';
@@ -769,7 +769,7 @@ function sessionCard(s) {
     ${s.notes.map((n) => `<p class="small note">ℹ️ ${esc(n)}</p>`).join('')}
     ${s.reference || s.mobility ? '' : `<p class="tip">💡 ${esc(tipFor(s.type === 'cardio' && state.settings.access.course === false ? 'cardioSansCourse' : s.type, parseYmd(s.date).getTime()))}</p>`}
     <button class="primary guided-btn" data-guided="${id}">▶ Lancer la séance guidée</button>
-    ${log || s.reference || s.bonus ? '' : `<button class="express-btn" data-express="${id}">${s.express ? '↩︎ Revenir à la séance prévue' : '⚡ Pas le temps ? Version express (25 min, maison)'}</button>`}
+    ${log || s.reference || s.bonus || homeOff(state) ? '' : `<button class="express-btn" data-express="${id}">${s.express ? '↩︎ Revenir à la séance prévue' : '⚡ Pas le temps ? Version express (25 min, maison)'}</button>`}
     ${log || !s.gymable ? '' : `<button class="express-btn" data-gymday="${id}">${s.gym ? '🏠 Revenir à la séance maison' : `🎟️ Je vais ${s.type === 'escalade' ? 'à la salle d\'escalade' : 'à la salle de sport'} ce jour-là`}</button>`}
     <ol class="exercises">
       ${s.exercises.map((e, i) => `<li class="${done.includes(i) ? 'done' : ''}">
@@ -1380,7 +1380,8 @@ function benchTable() {
 function renderSettings() {
   const s = state.settings;
   const perm = 'Notification' in window ? Notification.permission : 'unsupported';
-  const sched = SCHEDULES[s.sessionsPerWeek];
+  const sched = scheduleOf(state);
+  const rw = repriseWeek(state, new Date());
   return `<h1>Réglages</h1>
     <form class="card stack" data-form="settings">
       <h2>Programme</h2>
@@ -1408,6 +1409,12 @@ function renderSettings() {
       <label class="row"><input type="checkbox" name="accessEscalade" ${s.access.escalade ? 'checked' : ''}> Salle d'escalade</label>
       <label class="row"><input type="checkbox" name="accessMuscu" ${s.access.muscu ? 'checked' : ''}> Salle de muscu</label>
       <label class="row"><input type="checkbox" name="accessCourse" ${s.access.course !== false ? 'checked' : ''}> Je peux courir</label>
+      <label class="row"><input type="checkbox" name="accessMaison" ${s.access.maison !== false ? 'checked' : ''}> Séances à la maison</label>
+      <p class="small muted">Décoché (avec la salle d'escalade) : plus aucune séance à la maison ni de version express. Sans salle de muscu, tout le programme se fait à la salle d'escalade : bloc, voie et une séance de force en salle d'entraînement (pan bois, échelle, Smart Board, barre).</p>
+      <h2>Reprise de l'escalade</h2>
+      <p class="small muted">${REPRISE_WEEKS} semaines progressives après une pause : grimpe facile sur grosses prises, puis premiers essais à ta limite, puis projets et suspensions sous-max à la Smart Board (pas de poutre avant la semaine 5, jamais de campus). Laisse vide pour le programme normal.</p>
+      <label>Reprise le (lundi) <input type="date" name="climbRestart" value="${s.climbRestart || ''}"></label>
+      ${rw ? `<p class="small">En cours : semaine ${rw} sur ${REPRISE_WEEKS}.</p>` : ''}
       <h2>Chrono</h2>
       <label class="row"><input type="checkbox" name="sound" ${s.sound ? 'checked' : ''}> Signal sonore</label>
       <label class="row"><input type="checkbox" name="vibrate" ${s.vibrate ? 'checked' : ''}> Vibration</label>
@@ -1980,7 +1987,12 @@ document.addEventListener('submit', (e) => {
     const kg = Number(fd.get('weight'));
     if (kg >= 35 && kg <= 150) s.weight = kg;
     s.times = { midi: fd.get('midi'), soir: fd.get('soir'), weekend: fd.get('weekend') };
-    s.access = { escalade: !!fd.get('accessEscalade'), muscu: !!fd.get('accessMuscu'), course: !!fd.get('accessCourse') };
+    const climbBefore = s.access.escalade;
+    s.access = { escalade: !!fd.get('accessEscalade'), muscu: !!fd.get('accessMuscu'), course: !!fd.get('accessCourse'), maison: !!fd.get('accessMaison') };
+    const restart = fd.get('climbRestart');
+    s.climbRestart = restart ? ymd(mondayOf(parseYmd(restart))) : '';
+    // Abonnement escalade repris : la reprise démarre cette semaine si aucune date n'est choisie.
+    if (s.access.escalade && !climbBefore && !restart) s.climbRestart = ymd(mondayOf(new Date()));
     s.sound = !!fd.get('sound');
     s.vibrate = !!fd.get('vibrate');
     s.voice = !!fd.get('voice');
