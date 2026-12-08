@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { benchDue, latestBench, prescriptions, referenceSession, vmaFromCooper, durationLabel, fmtDuration, resolveKey, SCHEDULES, TEMPLATE_KEYS, adapt, buildSession, mondayOf, weekInfo, weekSessions, ymd, parseYmd, activePains, addPains, healPain, strainOf, ZONES, absSession, recordBench, formLevel, setForm, routineSession, setSlot, setSwap, swapChoices, SWAP_INFOS, DURATION_CHOICES, allocateBlocks, seasonPlans, blockAt, seasonStatus, withLevels, nearestLevel, DEFAULT_GYMS, goalGrade, statGrade, planningMonday, moveSession, setGymDay, repriseWeek } from '../js/program.js';
+import { benchDue, latestBench, prescriptions, referenceSession, vmaFromCooper, durationLabel, fmtDuration, resolveKey, SCHEDULES, TEMPLATE_KEYS, adapt, buildSession, mondayOf, weekInfo, weekSessions, ymd, parseYmd, activePains, addPains, healPain, strainOf, ZONES, absSession, recordBench, formLevel, setForm, routineSession, setSlot, setSwap, swapChoices, SWAP_INFOS, DURATION_CHOICES, allocateBlocks, seasonPlans, blockAt, seasonStatus, withLevels, nearestLevel, DEFAULT_GYMS, goalGrade, statGrade, planningMonday, moveSession, setGymDay, repriseWeek, setClimbChoice, adaptFromClimbs, GRADES } from '../js/program.js';
 
 const baseState = () => ({
   settings: { sessionsPerWeek: 4, startDate: '2026-10-26', times: { midi: '12:15', soir: '18:00', weekend: '10:00' }, access: { escalade: true, muscu: true } },
@@ -675,12 +675,14 @@ test('salles d\'escalade : niveaux maison et équivalence approximative', () => 
   assert.equal(withLevels({ gyms: [] }, '6b'), '6b');
   assert.equal(statGrade('7b+'), '7b');
   assert.equal(statGrade('5a'), '5a');
-  // Les séances de bloc en salle donnent les niveaux de tes salles.
+  // Les séances de bloc en salle donnent les niveaux de la salle du moment.
   const st = baseState();
   st.settings.access = { escalade: true, muscu: true };
   st.settings.gyms = settings.gyms;
   const bloc = buildSession('bloc', parseYmd('2026-11-04'), st);
-  assert.ok(bloc.exercises.some((e) => /6b · Rose \/ 6/.test(e.detail)), bloc.exercises.map((e) => e.detail).join(' | '));
+  assert.ok(bloc.exercises.some((e) => /niveau Rose/.test(e.detail)), bloc.exercises.map((e) => e.detail).join(' | '));
+  st.settings.climbGym = settings.gyms[1].id;
+  assert.ok(buildSession('bloc', parseYmd('2026-11-04'), st).exercises.some((e) => /niveau 6\b/.test(e.detail)), 'seconde salle : ses niveaux');
 });
 
 test('objectifs voie et bloc : le plan suit le plus proche puis repart vers le suivant', () => {
@@ -750,6 +752,8 @@ test('parcours détente : zones proposées selon les dernières séances, puis c
 });
 
 // ---------- Reprise de l'escalade et programme sans séances à la maison ----------
+const ALL_EQUIP = ['pan', 'echelle', 'smartboard', 'poutre', 'barre'];
+const ROOM_GYMS = [{ ...DEFAULT_GYMS[0], room: { equip: ALL_EQUIP } }, DEFAULT_GYMS[1]];
 const climbState = (over = {}) => ({
   ...baseState(),
   settings: { ...baseState().settings, climbRestart: '2026-12-07', access: { escalade: true, muscu: false, course: true, maison: false }, ...over },
@@ -764,7 +768,8 @@ test('reprise : 6 semaines progressives, ni poutre ni projet au début, poutre s
   assert.equal(w1.variant, 'blocReprise');
   assert.ok(!w1.exercises.some((e) => ['poutre', 'projet'].includes(e.info)), 'semaine 1 : ni poutre ni projet');
   assert.ok(w1.notes.some((n) => n.includes('semaine 1/6')));
-  const warm = w1.exercises.find((e) => e.info === 'echauffement-salle');
+  const roomy = climbState({ access: { escalade: true, muscu: true }, gyms: ROOM_GYMS });
+  const warm = buildSession('bloc', parseYmd('2026-12-07'), roomy).exercises.find((e) => e.innerLabels && e.info === 'echauffement-salle');
   assert.ok(warm && !warm.innerLabels.some((l) => /réglette|Smart Board/.test(l)), 'semaine 1 : échauffement sur grosses prises');
   const w3 = buildSession('bloc', parseYmd('2026-12-21'), climbState({ access: { escalade: true, muscu: true } }));
   assert.ok(w3.exercises.some((e) => e.info === 'projet') && !w3.exercises.some((e) => e.info === 'poutre'));
@@ -797,4 +802,105 @@ test('sans séances à la maison : tout le programme se fait à la salle d\'esca
   // Sans abonnement escalade, le réglage ne vide pas le programme.
   const none = climbState({ access: { escalade: false, muscu: false, maison: false } });
   assert.ok(weekSessions(parseYmd('2027-01-18'), none).every((x) => x.home));
+});
+
+// ---------- Séances d'escalade : choix du jour, salle d'entraînement, temps dispo, référence ----------
+const gymState = (over = {}) => ({
+  ...baseState(),
+  settings: { ...baseState().settings, gyms: structuredClone(ROOM_GYMS), climbGym: 'g1', ...over },
+  climbs: [],
+});
+
+test('escalade : grimper x blocs se coche sans chrono, le chrono garde les repos', () => {
+  const s = buildSession('bloc', parseYmd('2026-11-25'), gymState());
+  const climb = s.exercises.filter((e) => e.climb);
+  assert.ok(climb.length >= 3);
+  climb.forEach((e) => {
+    assert.ok(!e.timed, e.name);
+    assert.ok(!e.timer || e.timer.mode === 'countdown', `${e.name} : seulement un minuteur de repos`);
+  });
+  assert.ok(s.climbing);
+  assert.ok(s.exercises.find((e) => e.info === 'poutre').timer.mode === 'interval', 'la poutre garde son chrono');
+});
+
+test('bloc, voie ou les deux : le choix du jour change la séance', () => {
+  const st = gymState();
+  const day = weekSessions(parseYmd('2026-11-23'), st).find((x) => x.key === 'bloc');
+  const id = `${day.date}#${day.index}`;
+  assert.equal(day.choice, 'bloc');
+  assert.ok(day.choosable);
+  setClimbChoice(st, id, 'mix', 'bloc');
+  const mix = weekSessions(parseYmd('2026-11-23'), st).find((x) => x.index === day.index);
+  assert.equal(mix.key, 'mixte');
+  assert.ok(mix.exercises.some((e) => e.climb?.kind === 'voie') && mix.exercises.some((e) => e.climb?.kind === 'bloc'));
+  setClimbChoice(st, id, 'voie', 'bloc');
+  assert.equal(weekSessions(parseYmd('2026-11-23'), st).find((x) => x.index === day.index).key, 'voie');
+  setClimbChoice(st, id, 'bloc', 'bloc');
+  assert.deepEqual(st.climbChoice, {});
+});
+
+test('salle d\'entraînement : équipements du jour, Smart Board désactivable, aucune salle possible', () => {
+  const st = gymState();
+  const names = (s) => s.exercises.map((e) => e.name);
+  const full = buildSession('bloc', parseYmd('2026-11-25'), st);
+  assert.ok(names(full).includes('Traversées du pan bois'));
+  assert.ok(full.exercises.find((e) => e.info === 'poutre').name.includes('Smart Board'));
+  st.settings.gyms[0].room.use = ['pan', 'echelle', 'poutre', 'barre'];
+  const noSmart = buildSession('bloc', parseYmd('2026-11-25'), st);
+  assert.ok(noSmart.exercises.find((e) => e.info === 'poutre').name.includes('Clevo'));
+  assert.ok(!noSmart.exercises.some((e) => e.innerLabels?.some((l) => l.includes('Smart Board'))));
+  st.settings.gyms[0].room.use = ['pan', 'barre'];
+  const noBoard = buildSession('bloc', parseYmd('2026-11-25'), st);
+  assert.ok(!noBoard.exercises.some((e) => e.info === 'poutre'));
+  const off = buildSession('bloc', parseYmd('2026-11-25'), st, false, null, { noRoom: true });
+  assert.ok(!off.exercises.some((e) => e.info === 'echauffement-salle'));
+  st.settings.climbGym = 'g2';
+  assert.ok(!buildSession('bloc', parseYmd('2026-11-25'), st).exercises.some((e) => e.info === 'echauffement-salle'), 'seconde salle : pas de salle d\'entraînement');
+});
+
+test('temps dispo en escalade : pas de limite ou séance allongée', () => {
+  const st = gymState();
+  const base = buildSession('bloc', parseYmd('2026-11-25'), st);
+  const free = buildSession('bloc', parseYmd('2026-11-25'), st, false, 'free');
+  assert.ok(free.free);
+  assert.equal(free.totalSeconds, base.totalSeconds);
+  assert.ok(free.notes[0].startsWith('Pas de limite'));
+  const long = buildSession('bloc', parseYmd('2026-11-25'), st, false, 120);
+  assert.ok(long.totalSeconds > base.totalSeconds && long.totalSeconds <= 120 * 60 + 300);
+  assert.ok(long.notes[0].startsWith('Séance allongée'));
+  const short = buildSession('bloc', parseYmd('2026-11-25'), st, false, 45);
+  assert.ok(short.totalSeconds < base.totalSeconds);
+});
+
+test('prise de référence escalade : d\'office avec la salle d\'escalade, niveau recalé', () => {
+  const st = gymState();
+  st.benchmarks = [];
+  const ref = referenceSession(parseYmd('2026-11-25'), st);
+  assert.equal(ref.mode, 'grimpe');
+  assert.deepEqual(ref.exercises.filter((e) => e.test).map((e) => e.test), ['board', 'blocMax', 'voieMax', 'pullups']);
+  st.settings.benchMode = 'maison';
+  assert.equal(referenceSession(parseYmd('2026-11-25'), st).mode, 'maison');
+  delete st.settings.benchMode;
+  // Semaine 1 : pas de test à la poutre.
+  assert.ok(!referenceSession(parseYmd('2026-10-27'), st).exercises.some((e) => e.test === 'board'));
+  recordBench(st, '2026-11-25', 'board', 62);
+  recordBench(st, '2026-11-25', 'blocMax', '6c');
+  recordBench(st, '2026-11-25', 'voieMax', '6b+');
+  assert.equal(st.adapt.gradeIdx, GRADES.indexOf('6c'));
+  const b = latestBench(st);
+  assert.equal(b.blocMax, '6c');
+  assert.equal(prescriptions(b).boardKg, 62);
+  st.settings.gyms[0].room.use = ['pan', 'barre'];
+  assert.ok(!referenceSession(parseYmd('2026-11-25'), st).exercises.some((e) => e.test === 'board'), 'Smart Board inactive : test sauté');
+});
+
+test('grimpes libres : niveau relevé à partir de 3 dans la journée, note le lendemain', () => {
+  const st = gymState();
+  st.climbs = [{ id: '1', date: '2026-11-24', kind: 'bloc', grade: '6c', style: 'enchaine' }, { id: '2', date: '2026-11-24', kind: 'bloc', grade: '6a', style: 'travail' }];
+  assert.equal(adaptFromClimbs(st, '2026-11-24'), null, 'moins de 3 grimpes');
+  st.climbs.push({ id: '3', date: '2026-11-24', kind: 'voie', grade: '6a', style: 'flash' });
+  assert.ok(adaptFromClimbs(st, '2026-11-24'));
+  assert.equal(st.adapt.gradeIdx, 4, 'un cran au plus');
+  const next = buildSession('bloc', parseYmd('2026-11-25'), st);
+  assert.ok(next.notes.some((n) => n.startsWith('Tu as grimpé hier')));
 });

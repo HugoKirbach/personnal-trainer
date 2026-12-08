@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="fr">
+<html lang="fr" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Personal Trainer</title>
   <meta name="description" content="Programme escalade, muscu et course, chrono et suivi.">
-  <meta name="theme-color" content="#14161a">
+  <meta name="theme-color" content="#0e0f11">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
@@ -13,21 +13,22 @@
 </head>
 <body>
   <header class="top">
-    <span class="brand">🧗 <span class="brand-name">Personal Trainer</span></span>
+    <span class="brand"><span class="brand-mark"></span><span class="brand-name">Personal Trainer</span></span>
     <span class="top-right">
       <button id="cloud-badge" class="badge cloud-badge" data-go="settings" aria-label="Compte et sauvegarde" hidden></button>
       <span id="week-badge" class="badge"></span>
-      <button class="icon-btn top-settings" data-go="settings" aria-label="Réglages">⚙️</button>
+      <button class="icon-btn top-settings" data-go="settings" aria-label="Réglages"></button>
     </span>
   </header>
   <main id="main"></main>
   <nav>
-    <button data-go="today"><span>📅</span>Aujourd'hui</button>
-    <button data-go="week"><span>🗓️</span>Semaine</button>
-    <button data-go="timer"><span>⏱️</span>Chrono</button>
-    <button data-go="food"><span>🍽️</span>Alimentation</button>
-    <button data-go="stats"><span>📈</span>Suivi</button>
+    <button data-go="today"><span></span>Aujourd'hui</button>
+    <button data-go="week"><span></span>Semaine</button>
+    <button data-go="timer"><span></span>Chrono</button>
+    <button data-go="food"><span></span>Alimentation</button>
+    <button data-go="stats"><span></span>Suivi</button>
   </nav>
+  <div id="restbar" class="restbar" hidden></div>
   <div id="toast" class="toast" role="status" hidden></div>
   <div id="tooltip" class="tooltip" hidden></div>
   <div id="sheet" class="sheet" hidden>

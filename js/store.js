@@ -19,6 +19,8 @@ export function defaults() {
       access: { escalade: false, muscu: false, course: true, maison: true },
       goals: {},
       gyms: structuredClone(DEFAULT_GYMS),
+      climbGym: 'g1',
+      theme: 'dark',
     },
     adapt: { escalade: 1, muscu: 1, cardio: 1, gradeIdx: 3 },
     logs: [],
@@ -37,6 +39,9 @@ export function defaults() {
     slots: {},
     swaps: {},
     durations: {},
+    climbChoice: {},
+    roomOff: {},
+    progress: {},
     updatedAt: 0,
   };
 }
@@ -48,6 +53,10 @@ export function normalize(s) {
   if (s.settings?.goal !== undefined) {
     const { goal, ...rest } = s.settings;
     s = { ...s, settings: { ...rest, goals: { ...(goal ? { [goal.kind]: goal } : {}), ...rest.goals } } };
+  }
+  // Salle d'entraînement (décembre 2026) : la salle principale a la sienne, les autres aucune par défaut.
+  if (s.settings?.gyms?.some((g) => g.room === undefined)) {
+    s = { ...s, settings: { ...s.settings, gyms: s.settings.gyms.map((g) => (g.room !== undefined ? g : { ...g, room: g.id === 'g1' ? structuredClone(DEFAULT_GYMS[0].room) : null })) } };
   }
   return {
     ...base,

@@ -53,7 +53,7 @@ test('annonces vocales : objectif des séries, rien sur les intervalles courts',
   assert.match(steps[0].say, /^Prépare-toi\. Premier exercice : Échauffement/);
   assert.match(steps.find((x) => x.title === 'Oiseau un bras').say, /Série 1\/3\. Objectif : 12 répétitions à 4 kg/);
   assert.ok(steps.some((x) => x.transition && /Prochain exercice/.test(x.say)));
-  const board = buildSteps(buildSession('bloc', parseYmd('2026-11-25'), state)).filter((x) => x.title === 'Poutre (Smart Board, Clevo ou YY)');
+  const board = buildSteps(buildSession('bloc', parseYmd('2026-11-25'), state)).filter((x) => x.title === 'Poutre (Smart Board)');
   assert.ok(board[0].say);
   assert.ok(board.filter((x) => !x.sub.endsWith(' 1/6')).every((x) => x.say === null), 'poutre : seule la première suspension de chaque série est annoncée');
 });

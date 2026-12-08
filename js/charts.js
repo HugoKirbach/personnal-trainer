@@ -301,3 +301,66 @@ export function bindTooltips(root) {
     tip.style.top = `${Math.max(8, r.top + window.scrollY - tip.offsetHeight - 8)}px`;
   }
 }
+
+// ---------- Statistiques d'escalade (données préparées par climbs.js) ----------
+// Volume par semaine : enchaînés (plein) et en travail (clair), empilés.
+export function volumeBars(rows) {
+  if (!rows.some((r) => r.sent + r.work)) return empty('Aucune grimpe notée ces dernières semaines.');
+  const W = 340, H = 150, L = 26, B = 22, T = 8;
+  const max = Math.max(4, ...rows.map((r) => r.sent + r.work));
+  const step = (W - L) / rows.length;
+  const bw = Math.min(22, step * 0.6);
+  const y = (v) => H - B - (v / max) * (H - B - T);
+  let g = '';
+  [0, Math.round(max / 2), max].forEach((v) => { g += `<line x1="${L}" x2="${W}" y1="${y(v)}" y2="${y(v)}" class="grid"/><text x="${L - 6}" y="${y(v) + 4}" class="axis" text-anchor="end">${v}</text>`; });
+  rows.forEach((r, i) => {
+    const x = L + i * step + (step - bw) / 2;
+    const m = parseYmd(r.monday);
+    if (r.sent) g += `<rect x="${x}" y="${y(r.sent)}" width="${bw}" height="${Math.max(0, y(0) - y(r.sent))}" rx="3" fill="var(--series-1)"/>`;
+    if (r.work) g += `<rect x="${x}" y="${y(r.sent + r.work)}" width="${bw}" height="${Math.max(0, y(r.sent) - y(r.sent + r.work) - (r.sent ? 2 : 0))}" rx="3" fill="var(--series-1)" fill-opacity=".35"/>`;
+    const tip = `Semaine du ${m.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })} : ${r.sent} enchaîné${r.sent > 1 ? 's' : ''}, ${r.work} en travail`;
+    g += `<rect x="${L + i * step}" y="${T}" width="${step}" height="${H - B - T}" class="hit" data-tip="${esc(tip)}"/>`;
+    if (i % 2 === (rows.length - 1) % 2) g += `<text x="${x + bw / 2}" y="${H - 6}" class="axis" text-anchor="middle">${m.getDate()}/${m.getMonth() + 1}</text>`;
+  });
+  return `<div class="legend"><span><i style="background:var(--series-1)"></i>Enchaînés</span><span><i style="background:var(--series-1);opacity:.35"></i>En travail</span></div>${frame(W, H, g)}`;
+}
+
+// Pyramide : enchaînés par niveau, dont flash en plus foncé.
+export function levelPyramid(rows) {
+  if (!rows.length) return empty('Aucune grimpe enchaînée sur cette période.');
+  const max = Math.max(...rows.map((r) => r.sent));
+  const W = 340, L = 56, R = 30, row = 24, H = rows.length * row + 4;
+  const w = (n) => (n / Math.max(1, max)) * (W - L - R);
+  let g = '';
+  rows.forEach((r, i) => {
+    const y0 = 2 + i * row;
+    g += `<text x="${L - 8}" y="${y0 + 16}" class="axis" text-anchor="end">${esc(r.label)}</text>`;
+    if (r.sent) {
+      g += `<rect x="${L}" y="${y0 + 4}" width="${w(r.sent)}" height="${row - 8}" rx="4" fill="var(--series-1)" fill-opacity=".45"/>`;
+      if (r.flash) g += `<rect x="${L}" y="${y0 + 4}" width="${w(r.flash)}" height="${row - 8}" rx="4" fill="var(--series-1)"/>`;
+    }
+    g += `<text x="${L + w(r.sent) + 6}" y="${y0 + 16}" class="axis value">${r.sent}</text>`;
+    g += `<rect x="0" y="${y0}" width="${W}" height="${row}" class="hit" data-tip="${esc(`${r.label} : ${r.sent} enchaîné${r.sent > 1 ? 's' : ''}${r.flash ? `, dont ${r.flash} flash` : ''}`)}"/>`;
+  });
+  return `<div class="legend"><span><i style="background:var(--series-1)"></i>Flash</span><span><i style="background:var(--series-1);opacity:.45"></i>Enchaînés</span></div>${frame(W, H, g)}`;
+}
+
+// Niveau max enchaîné chaque mois.
+export function monthlyBars(rows) {
+  if (!rows.length) return empty('Pas encore de niveau max enchaîné.');
+  const lo = Math.min(...rows.map((r) => r.rank)) - 1;
+  const hi = Math.max(...rows.map((r) => r.rank));
+  const W = 340, H = 140, B = 22, T = 18;
+  const step = W / rows.length;
+  const bw = Math.min(34, step * 0.6);
+  const y = (v) => H - B - ((v - lo) / Math.max(1, hi - lo)) * (H - B - T);
+  let g = '';
+  rows.forEach((r, i) => {
+    const x = i * step + (step - bw) / 2;
+    const m = new Date(`${r.month}-01T12:00:00`);
+    g += `<rect x="${x}" y="${y(r.rank)}" width="${bw}" height="${Math.max(2, y(lo) - y(r.rank))}" rx="4" fill="var(--series-1)" fill-opacity="${i === rows.length - 1 ? 1 : 0.55}"/>`;
+    g += `<text x="${x + bw / 2}" y="${y(r.rank) - 5}" class="axis value" text-anchor="middle">${esc(r.label)}</text>`;
+    g += `<text x="${x + bw / 2}" y="${H - 6}" class="axis" text-anchor="middle">${m.toLocaleDateString('fr-FR', { month: 'short' })}</text>`;
+  });
+  return frame(W, H, g);
+}

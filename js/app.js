@@ -1,5 +1,6 @@
 import {
-  BENCH_TESTS, BLOCKS, DAYS, DURATION_CHOICES, FORM_LABELS, FORM_QUESTIONS, GRADES, TYPES, REPRISE_WEEKS, ZONES, homeOff, scheduleOf, repriseWeek, absSession, activePains, adapt, addPains, benchDue, benchSummary,
+  BENCH_TESTS, BLOCKS, DAYS, DURATION_CHOICES, EQUIPMENT, FORM_LABELS, FORM_QUESTIONS, GRADES, TYPES, REPRISE_WEEKS, ZONES, homeOff, scheduleOf, repriseWeek,
+  adaptFromClimbs, applyClimbBench, benchMode, benchTests, setClimbChoice, absSession, activePains, adapt, addPains, benchDue, benchSummary,
   SORE_ZONES, buildSession, detenteSession, durationLabel, fmtDuration, formLevel, healPain, mondayOf, moveSession, parseYmd, planningMonday, recordBench, referenceSession, routineSession, sessionsOn, setForm, setGymDay, setSlot, setSore, setSwap, soreZones, swapChoices, tipFor,
   SCALE, blockAt, goalGrade, goalLabel, gradeTag, gymOf, levelGrade, nearestLevel, recentMax, seasonPlans, seasonStatus, statGrade, weekInfo, weekSessions, withLevels, ymd,
 } from './program.js';
@@ -12,8 +13,12 @@ import {
 } from './cloud.js';
 import { Timer, PRESETS, fmt, unlockAudio } from './timer.js';
 import {
-  CLIMB_STYLES, weeklyBars, feelingDots, gradeLine, climbChart, climbPyramid, projectChart, seasonChart, bindTooltips,
+  weeklyBars, feelingDots, levelPyramid, monthlyBars, projectChart, seasonChart, volumeBars, bindTooltips,
 } from './charts.js';
+import {
+  CLIMB_STYLES, addClimb, climbAt, climbSummary, followClimb, monthlyMax, progressOf, pyramid, selectClimbs, syncCheck, tick, weeklyVolume,
+} from './climbs.js';
+import { icon } from './icons.js';
 import {
   HIGHS, MAX_ACTIVE, PROJECT_STATUS, TRIES_PER_SESSION, activeProjects, addProject, logTry, projectStats, removeProject, sendProject, setProjectStatus, suggestGrade,
 } from './projects.js';
@@ -38,7 +43,8 @@ const userOpen = {};
 const opened = (key, byDefault) => userOpen[key] ?? byDefault;
 let formEdit = false; // questionnaire d'état de forme rouvert pour modification
 let editBench = null; // date des résultats de référence en cours de modification
-let lastClimb = { kind: 'bloc', grade: null, level: null, gym: null }; // dernier type, cotation et niveau saisis dans le carnet d'escalade
+let lastClimb = { kind: 'bloc', grade: null, level: null, gym: null };
+let climbSel = null; // statistiques d'escalade : « voie », « bloc » (toutes salles) ou « bloc|g1 » // dernier type, cotation et niveau saisis dans le carnet d'escalade
 let openRecipe = null; // recette affichée dans l'onglet Alimentation
 let foodFilter = 'all'; // filtre de la liste des recettes
 let foodTab = 'recipes'; // recettes, semaine ou courses
@@ -51,7 +57,8 @@ const shortDate = (d) => parseYmd(d).toLocaleDateString('fr-FR', { day: 'numeric
 // ---------- Chrono ----------
 let timerView = { mode: 'stopwatch', display: 0, label: 'Chrono', laps: [], running: false, progress: null };
 let wakeLock = null;
-const timer = new Timer((v) => { timerView = v; if (view === 'timer') paintTimer(); updateTimerBadge(v.running); }, {
+let timerReady = false; // le minuteur rappelle paintRestBar dès sa création
+const timer = new Timer((v) => { timerView = v; if (view === 'timer') paintTimer(); updateTimerBadge(v.running); paintRestBar(); }, {
   sound: () => state.settings.sound,
   vibrate: () => state.settings.vibrate,
   onDone: (label) => {
@@ -59,6 +66,7 @@ const timer = new Timer((v) => { timerView = v; if (view === 'timer') paintTimer
     notify(`${label} : terminé`, 'On repart !', 'timer');
   },
 });
+timerReady = true;
 let customCfg = { countdown: 90, work: 30, rest: 30, rounds: 8, sets: 1, setRest: 120 };
 
 async function requestWake() {
@@ -73,6 +81,25 @@ document.addEventListener('visibilitychange', () => {
   if (timer.running) { requestWake(); timer.tick(); }
   if (guided?.running) { requestWake(); guided.tick(); }
 });
+
+// Repos entre deux passages d'escalade : le minuteur tourne sans quitter la séance, dans une barre en bas.
+function startRest(cfg) {
+  timer.reset(cfg);
+  timer.start();
+  requestWake();
+  paintRestBar();
+}
+
+function paintRestBar() {
+  const bar = $('#restbar');
+  if (!bar || !timerReady) return;
+  const v = timerView;
+  const show = view !== 'timer' && timer.cfg?.mode === 'countdown' && String(timer.cfg.label || '').startsWith('Repos') && (v.running || v.kind === 'done');
+  bar.hidden = !show;
+  if (!show) return;
+  bar.innerHTML = `<button class="rest-main" data-go="timer">${icon('timer')}<span class="rest-label">${esc(String(timer.cfg.label).replace(/^Repos · /, 'Repos · '))}</span><strong>${v.kind === 'done' ? 'C\'est reparti' : fmt(v.display)}</strong></button>
+    <button class="icon-btn" data-rest-stop aria-label="Arrêter le repos">✕</button>`;
+}
 
 function loadTimer(cfg) {
   timer.reset(cfg);
@@ -152,8 +179,8 @@ function openGuide(ids) {
       <ol>${g.steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>
       <h3>Erreurs à éviter</h3>
       <ul>${g.errors.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
-      ${g.tip ? `<p class="tip">💡 ${esc(g.tip)}</p>` : ''}
-      <a class="btn video" href="${videoUrl(g)}" target="_blank" rel="noopener">▶ Voir des vidéos de démonstration</a>
+      ${g.tip ? `<p class="tip">${icon('bulb')} ${esc(g.tip)}</p>` : ''}
+      <a class="btn video" href="${videoUrl(g)}" target="_blank" rel="noopener">${icon('play')} Voir des vidéos de démonstration</a>
     </section>`).join(''));
 }
 
@@ -172,8 +199,8 @@ function liftLine(e, date) {
   const l = e.lift;
   const today = setsOn(state, l.key, date);
   if (today.some(Boolean)) return `<span class="ex-lift done">✓ Noté : ${formatSets({ sets: today })}</span>`;
-  if (!l.last) return `<span class="ex-lift">📒 Première fois : note tes séries pour suivre ta progression</span>`;
-  return `<span class="ex-lift">📒 Dernière fois : ${formatSets(l.last)} → objectif <strong>${targetText(l.target)}${l.target.tech ? ` · ${stageOf(l.target.tech).short}` : ''}</strong>${l.target.harder ? `<br>💪 Prêt pour plus dur : ${esc(l.target.harder)} (bouton ⇄)` : ''}</span>`;
+  if (!l.last) return `<span class="ex-lift">${icon('book')} Première fois : note tes séries pour suivre ta progression</span>`;
+  return `<span class="ex-lift">${icon('book')} Dernière fois : ${formatSets(l.last)} → objectif <strong>${targetText(l.target)}${l.target.tech ? ` · ${stageOf(l.target.tech).short}` : ''}</strong>${l.target.harder ? `<br>💪 Prêt pour plus dur : ${esc(l.target.harder)} (bouton ⇄)` : ''}</span>`;
 }
 
 function closeSheet() {
@@ -354,6 +381,8 @@ function toast(msg, ms = 3500) {
 }
 
 function render() {
+  const theme = state.settings.theme || 'dark';
+  if (theme === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = theme;
   document.body.classList.toggle('guided-mode', view === 'guided');
   document.querySelectorAll('nav button, .top-settings').forEach((b) => b.classList.toggle('active', b.dataset.go === view));
   const info = weekInfo(new Date(), state.settings.startDate);
@@ -369,6 +398,7 @@ function render() {
   if (view === 'guided') paintGuided();
   if (view === 'today' || view === 'stats') fillPhotos(main);
   main.querySelectorAll('details[data-keep]').forEach((el) => { const v = userOpen[el.dataset.keep]; if (v !== undefined) el.open = v; });
+  paintRestBar();
   syncHistory();
 }
 
@@ -433,53 +463,74 @@ function renderToday() {
   const now = new Date();
   const list = sessionsOn(now, state);
   const dateLabel = now.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
-  let html = `<h1 class="cap">${dateLabel}</h1>`;
   const today = ymd(now);
   const hurting = Object.keys(activePains(state, today)).length > 0;
+  let html = `<h1 class="cap today-title">${dateLabel}</h1>`;
   if (!list.length) {
     const next = nextSession(now);
-    html += `<section class="card rest"><h2>Jour de repos</h2><p>Récupère bien : marche, mobilité douce de la nuque et du dos, hydratation.</p>
-      ${next ? `<p class="next-session">Prochaine séance le <strong>${nextDayLabel(next.date, today)} à ${next.time}</strong> : ${esc(next.title)}.</p>` : ''}
-      <p class="tip">💡 ${esc(tipFor('general'))}</p></section>`;
+    html += `<section class="card rest"><h2>${icon('rest')} Jour de repos</h2><p class="small">Récupère : marche, mobilité douce, hydratation.</p>
+      ${next ? `<p class="next-session">Prochaine séance <strong>${nextDayLabel(next.date, today)} à ${next.time}</strong> : ${esc(next.title)}.</p>` : ''}</section>`;
   }
-  html += mealCard(today);
+  html += mealLine(today);
   if (hurting) html += painCard(today);
   // Prise de référence : en haut quand elle est à faire dans 3 jours ou moins, sinon en bas de la page.
   const due = benchDue(state, now);
   const soon = due.due || due.inDays <= 3;
-  const refBlock = `<details class="card ref-wrap bench-wrap" data-keep="ref" ${opened('ref', due.due) ? 'open' : ''}>
-      <summary>📏 Prise de référence ${due.due ? '<span class="pill due">À faire</span>' : `<span class="muted small">· ${due.inDays <= 1 ? 'demain' : `dans ${due.inDays} j`}</span>`}</summary>
-      <p class="small muted">Toutes les 4 semaines : tes résultats recalculent répétitions, charges et allures de tes séances.</p>
-      ${sessionCard(referenceSession(now, state))}
+  const ref = referenceSession(now, state);
+  const refBlock = `<details class="card ref-wrap bench-wrap" data-keep="ref" ${opened('ref', false) ? 'open' : ''}>
+      <summary>${icon('ruler')} Prise de référence${ref.mode === 'grimpe' ? ' escalade' : ''} ${due.due ? '<span class="pill due">À faire</span>' : `<span class="muted small">· ${due.inDays <= 1 ? 'demain' : `dans ${due.inDays} j`}</span>`}</summary>
+      <p class="small muted">Toutes les 4 semaines : tes résultats recalculent niveaux, répétitions, charges et allures.</p>
+      ${sessionCard(ref)}
     </details>`;
   if (soon) html += refBlock;
   if (list.length) html += formCard(today);
   list.forEach((s) => { html += sessionCard(s); });
+  // Raccourcis : chaque tuile ouvre sa section repliée plus bas (ou la fiche pour noter une grimpe).
   const routine = routineSession(now, state);
+  const relax = detenteSession(now, state);
+  const tiles = [
+    `<button class="tile-btn" data-climb-new="${today}">${icon('climb')}<span>Noter une grimpe</span></button>`,
+    `<button class="tile-btn${logFor(routine) ? ' done' : ''}" data-today="routine">${icon('neck')}<span>Nuque et dos</span></button>`,
+    `<button class="tile-btn" data-today="abs">${icon('flame')}<span>Abdos</span></button>`,
+    `<button class="tile-btn${logFor(relax) ? ' done' : ''}" data-today="detente">${icon('leaf')}<span>Détente</span></button>`,
+  ];
+  html += `<div class="tiles-row">${tiles.join('')}</div>`;
+  const climbedToday = (state.climbs || []).some((c) => c.date === today);
+  if (!list.some((s) => s.climbing) && (climbedToday || activeProjects(state).length)) html += `<section class="card">${dayClimbs(today)}${projectPanel(today)}</section>`;
   const routineLogged = !!logFor(routine);
-  html += `<details class="card ref-wrap routine-wrap" data-keep="routine" ${opened('routine', !list.length && !routineLogged) ? 'open' : ''}>
-      <summary>🧘 Routine nuque et dos <span class="muted small">· ${routine.duration}${routineLogged ? ' · ✓ faite' : ''}</span></summary>
-      <p class="small muted">Prévention du grimpeur : nuque, haut du dos, épaules et avant-bras. Idéale les jours sans séance, le matin ou à midi.</p>
-      ${sessionCard(routine)}
-    </details>`;
   const abs = absSession(now, state);
-  html += `<details class="card ref-wrap abs-wrap" data-keep="abs" ${opened('abs', false) ? 'open' : ''}>
-      <summary>🔥 Parcours abdos <span class="muted small">· ${abs.duration}, ${abs.home ? 'à la maison' : 'en salle'}</span></summary>
-      <p class="small muted">En plus du programme, quand tu veux : grand droit, obliques, gainage profond et lombaires.</p>
+  html += `<div class="more-list">
+    <details class="card ref-wrap routine-wrap" data-keep="routine" ${opened('routine', false) ? 'open' : ''}>
+      <summary>${icon('neck')} Routine nuque et dos <span class="muted small">· ${routine.duration}${routineLogged ? ' · faite' : ''}</span></summary>
+      <p class="small muted">Prévention du grimpeur : nuque, haut du dos, épaules et avant-bras.</p>
+      ${sessionCard(routine)}
+    </details>
+    <details class="card ref-wrap abs-wrap" data-keep="abs" ${opened('abs', false) ? 'open' : ''}>
+      <summary>${icon('flame')} Parcours abdos <span class="muted small">· ${abs.duration}, ${abs.home ? 'à la maison' : 'en salle'}</span></summary>
       ${sessionCard(abs)}
-    </details>`;
-  html += detenteCard(now);
-  if (!list.some((s) => s.type === 'escalade' && !s.home)) html += `<section class="card">${climbLogger(today, 'Grimpé hors programme ? Note tes voies et blocs ici.')}${projectPanel(today)}</section>`;
-  if (!hurting) html += painCard(today);
-  html += `<details class="card" data-keep="extra"><summary>Noter une séance hors programme</summary>
-    <form data-form="extra" class="stack">
-      <label>Type <select name="type">${Object.entries(TYPES).map(([k, t]) => `<option value="${k}">${t.label}</option>`).join('')}</select></label>
-      <label>Intitulé <input name="title" placeholder="Ex. grimpe avec des potes" required></label>
-      ${feedbackFields('extra', true)}
-      <button class="primary">Enregistrer</button>
-    </form></details>`;
+    </details>
+    ${detenteCard(now)}
+    ${hurting ? '' : painCard(today)}
+    <details class="card" data-keep="extra"><summary>${icon('plus')} Noter une séance hors programme</summary>
+      <form data-form="extra" class="stack">
+        <label>Type <select name="type">${Object.entries(TYPES).map(([k, t]) => `<option value="${k}">${t.label}</option>`).join('')}</select></label>
+        <label>Intitulé <input name="title" placeholder="Ex. grimpe avec des potes" required></label>
+        ${feedbackFields('extra', true)}
+        <button class="primary">Enregistrer</button>
+      </form></details>
+  </div>`;
   if (!soon) html += refBlock;
   return html;
+}
+
+// Repas du jour en une ligne (le détail est dans Alimentation).
+function mealLine(today) {
+  const day = foodState().plan[today] || {};
+  const planned = Object.entries(SLOTS).map(([slot, label]) => [label, day[slot]]).filter(([, v]) => v);
+  const item = (v) => (recipeById(v) ? `<button class="link strong" data-recipe="${v}" data-go-food>${esc(recipeById(v).name.split(',')[0])}</button>` : `<span>${OUTSIDE[v]}</span>`);
+  if (planned.length) return `<p class="meal-line">${icon('food')} ${planned.map(([label, v]) => `<span class="muted">${label}</span> ${item(v)}`).join(' · ')}</p>`;
+  const { dinners } = suggestMeals(trainingOn(new Date()).length > 0, new Date());
+  return `<p class="meal-line">${icon('food')} <span class="muted">Idée pour ce soir</span> ${item(dinners[0].id)}</p>`;
 }
 
 // Parcours détente : zones de courbatures à cocher (proposées selon les dernières séances), séance guidée.
@@ -490,7 +541,7 @@ function detenteCard(now) {
   const zones = soreZones(state, today);
   const strong = state.forms?.[today]?.sore === 0;
   return `<details class="card ref-wrap relax-wrap" data-keep="detente" ${opened('detente', strong && !done) ? 'open' : ''}>
-      <summary>🌿 Parcours détente <span class="muted small">· ${relax.duration}${done ? ' · ✓ fait' : ''}</span></summary>
+      <summary>${icon('leaf')} Parcours détente <span class="muted small">· ${relax.duration}${done ? ' · fait' : ''}</span></summary>
       <p class="small muted">Étirements doux, mobilité et respiration pour récupérer. ${state.recovery?.[today] ? 'Où as-tu des courbatures ?' : 'Zones proposées selon tes dernières séances, change-les si besoin :'}</p>
       <div class="chips zone-chips">${Object.entries(SORE_ZONES).map(([k, l]) => `<label class="chip-check"><input type="checkbox" data-sore="${k}" ${zones.includes(k) ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div>
       ${sessionCard(relax)}
@@ -507,15 +558,14 @@ function formCard(day) {
       <button class="link" data-form-edit="1">Modifier</button></p></section>`;
   }
   const cur = state.forms?.[day] || {};
-  return `<section class="card form-card">
-      <h2>Comment tu te sens ?</h2>
-      <p class="small muted">Trois réponses, et ta séance du jour s'ajuste.</p>
+  return `<details class="card form-card" data-keep="form" ${opened('form', formEdit) ? 'open' : ''}>
+      <summary>${icon('mood')} Comment tu te sens ? <span class="muted small">· ajuste ta séance</span></summary>
       <form data-form="form" data-date="${day}" class="stack">
         ${FORM_QUESTIONS.map((q) => `<fieldset class="form-q"><legend>${q.label}</legend><div class="seg">${q.options.map((o, v) => `<label><input type="radio" name="${q.key}" value="${v}" required ${cur[q.key] === v ? 'checked' : ''}><span>${o}</span></label>`).join('')}</div></fieldset>`).join('')}
         <button class="primary">Adapter ma séance</button>
         <p class="small muted">Une vraie douleur ? Signale-la plus bas : les exercices concernés seront retirés.</p>
       </form>
-    </section>`;
+    </details>`;
 }
 
 // ---------- Douleurs ----------
@@ -531,9 +581,9 @@ function painCard(day) {
       <p class="small muted">Pendant 7 jours, les exercices qui sollicitent ces zones sont retirés de tes séances. Douleur vive, gonflement ou douleur qui dure : consulte.</p>
       <button class="primary">Adapter mes séances</button>
     </form>`;
-  if (!zones.length) return `<details class="card pain-card" data-keep="pain"><summary>🩹 Signaler une douleur</summary>${form}</details>`;
+  if (!zones.length) return `<details class="card pain-card" data-keep="pain"><summary>${icon('pain')} Signaler une douleur</summary>${form}</details>`;
   return `<section class="card pain-card active">
-      <h2>🩹 Douleur en cours</h2>
+      <h2>${icon('pain')} Douleur en cours</h2>
       <p class="small muted">Les exercices qui sollicitent ces zones sont retirés de tes séances.</p>
       <ul class="pain-list">${zones.map((z) => `<li><span><strong>${ZONES[z]}</strong> <span class="muted small">jusqu'au ${shortDate(active[z])}</span></span>
         <button data-heal="${z}">Ça va mieux</button></li>`).join('')}</ul>
@@ -550,24 +600,6 @@ function bestClimb(date) {
   return pick.reduce((best, c) => (GRADES.indexOf(c.grade) > GRADES.indexOf(best ?? '') ? c.grade : best), null);
 }
 
-function climbLogger(date, intro = 'Note chaque voie ou bloc au fil de la séance.') {
-  const list = (state.climbs || []).filter((c) => c.date === date);
-  const grade = lastClimb.grade ?? GRADES[state.adapt.gradeIdx];
-  const level = lastClimb.level ?? levelValue(GRADES[state.adapt.gradeIdx]);
-  const sends = list.filter(sentClimb).length;
-  return `<details class="climbs" data-keep="climbs" ${list.length || lastClimb.open === date ? 'open' : ''}>
-      <summary>🧗 Carnet d'escalade${list.length ? ` <span class="muted small">· ${sends} enchaînée${sends > 1 ? 's' : ''} sur ${list.length}</span>` : ''}</summary>
-      ${list.length ? `<ul class="climb-list">${list.map((c) => `<li><span class="grade-tag${c.kind === 'bloc' ? ' bloc' : ''}">${esc(gradeTag(c))}</span>
-        <span>${c.kind === 'voie' ? 'Voie' : 'Bloc'} · ${CLIMB_STYLES[c.style]}${c.level ? ` <span class="muted">· ≈ ${c.grade}</span>` : ''}${c.project ? ' · 🎯 projet' : ''}</span>
-        <button class="link" data-climb-del="${c.id}" aria-label="Retirer">✕</button></li>`).join('')}</ul>` : `<p class="small muted">${intro}</p>`}
-      <form data-form="climb" data-date="${date}" class="stack climb-form">
-        ${kindPicker(lastClimb.kind, grade, level)}
-        <div class="seg">${Object.entries(CLIMB_STYLES).map(([k, l]) => `<label><input type="radio" name="style" value="${k}" ${k === 'enchaine' ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div>
-        <button>+ Ajouter</button>
-      </form>
-    </details>`;
-}
-
 // Voie en cotation, bloc dans le niveau d'une de tes salles (ou en cotation) : le bon menu s'affiche selon le type.
 function kindPicker(kind, grade, level) {
   return `<div class="climb-row">
@@ -577,9 +609,9 @@ function kindPicker(kind, grade, level) {
     </div>`;
 }
 
-function levelSelect(name, selected, label = 'Niveau') {
+function levelSelect(name, selected, label = 'Niveau', blank = false) {
   const opt = (value, text) => `<option value="${esc(value)}" ${value === selected ? 'selected' : ''}>${esc(text)}</option>`;
-  return `<select name="${name}" aria-label="${label}">
+  return `<select name="${name}" aria-label="${label}">${blank ? '<option value="">—</option>' : ''}
       ${(state.settings.gyms || []).map((g) => `<optgroup label="${esc(g.name)}">${g.levels.map((l) => opt(`${g.id}|${l.name}`, l.name)).join('')}</optgroup>`).join('')}
       <optgroup label="Cotation">${GRADES.map((x) => opt(`|${x}`, x)).join('')}</optgroup>
     </select>`;
@@ -632,7 +664,7 @@ function projectPanel(date, kind = null) {
   const active = activeProjects(state).sort((a, b) => (b.kind === kind) - (a.kind === kind));
   const sentToday = (state.projects || []).filter((p) => p.sent === date);
   return `<details class="projects" data-keep="projects" ${active.length || sentToday.length ? 'open' : ''}>
-      <summary>🎯 Projets${active.length ? ` <span class="muted small">· ${active.length} en cours</span>` : ''}</summary>
+      <summary>${icon('target')} Projets${active.length ? ` <span class="muted small">· ${active.length} en cours</span>` : ''}</summary>
       ${sentToday.map((p) => `<p class="small sent-line">🎉 ${esc(p.name)} (${esc(gradeTag(p))}) enchaîné aujourd'hui !</p>`).join('')}
       ${active.length ? `<ul class="project-list">${active.map((p) => {
         const day = p.log?.[date] || {};
@@ -658,7 +690,7 @@ function projectsCard() {
   const sent = all.filter((p) => p.status === 'enchaine').sort((a, b) => b.sent.localeCompare(a.sent));
   const parked = all.filter((p) => p.status === 'abandonne');
   const list = (ps) => `<ul class="project-list">${ps.map((p) => `<li>${projectHead(p)}</li>`).join('')}</ul>`;
-  return `<section class="card projects-card"><h2>🎯 Projets</h2>
+  return `<section class="card projects-card"><h2>${icon('target')} Projets</h2>
       ${active.length ? list(active) : '<p class="small muted">Aucun projet en cours. Choisis une voie ou un bloc une cotation au-dessus de ton max, et note tes essais séance après séance.</p>'}
       ${sent.length ? `<h3>Enchaînés</h3>${list(sent)}` : ''}
       ${parked.length ? `<details data-keep="parked"><summary class="small">Mis de côté (${parked.length})</summary>${list(parked)}</details>` : ''}
@@ -728,6 +760,19 @@ async function submitProject(f, fd) {
   toast(f.dataset.id ? 'Projet modifié.' : `Projet ajouté : ${p.name}. Bonne chasse ! 🎯`, 2500);
 }
 
+// Suivre une grimpe en travail comme projet, avec une photo pour la retrouver.
+function openFollowSheet(id) {
+  const c = (state.climbs || []).find((x) => x.id === id);
+  if (!c) return;
+  openSheet(`<form data-form="follow" data-id="${c.id}" class="stack">
+      <h2>Suivre comme projet</h2>
+      <p class="small muted">${c.kind === 'voie' ? 'Voie' : 'Bloc'} ${esc(gradeTag(c))}, noté le ${shortDate(c.date)}. Tes essais seront suivis séance après séance.</p>
+      <label>Nom <input name="name" maxlength="40" value="${esc(c.name || '')}" placeholder="Ex. le dévers jaune"></label>
+      <label>Photo pour le retrouver <input type="file" name="photo" accept="image/*"></label>
+      <button class="primary">Suivre ce projet</button>
+    </form>`);
+}
+
 // « lundi 26 octobre (demain) » : jour et date de la prochaine séance du planning.
 function nextDayLabel(date, today) {
   const d = parseYmd(date);
@@ -754,39 +799,47 @@ function sessionCard(s) {
   const done = state.checks[id] || [];
   const log = logFor(s);
   const hasRun = s.run;
-  return `<section class="card session${s.reference ? ' ref-session' : ''}${s.bonus ? ' bonus-session' : ''}" style="--accent:${s.mobility ? 'var(--rest)' : TYPES[s.type].color}">
+  const pill = s.reference ? `${icon('ruler')} Référence` : s.mobility ? (s.key === 'detente' ? `${icon('leaf')} Détente` : `${icon('neck')} Routine`) : s.bonus ? `${icon('flame')} Abdos` : TYPES[s.type].label;
+  const tags = [
+    s.home && !s.reference && !s.mobility ? `${icon('home')} Maison` : '',
+    s.express ? `${icon('bolt')} Express` : '',
+    s.gym ? `${icon('ticket')} Salle ce jour-là` : '',
+  ].filter(Boolean).map((x) => `<span class="pill ghost">${x}</span>`).join(' ');
+  const infos = [
+    s.reference ? (s.climbing ? 'Fais les tests reposé, dans l\'ordre. Note chaque résultat en bas.' : 'Fais les tests reposé, dans l\'ordre, avec les repos indiqués. Note chaque résultat en bas.') : s.mobility ? '' : `Semaine ${s.week} · ${s.phase.name} : ${s.phase.note}`,
+    s.block && !s.reference && !s.bonus ? `Bloc ${s.block.name} (semaine ${s.block.weekIn} sur ${s.block.weeks}) : ${s.block.note}` : '',
+    ...s.notes,
+    s.reference || s.mobility ? '' : `Conseil : ${tipFor(s.type === 'cardio' && state.settings.access.course === false ? 'cardioSansCourse' : s.type, parseYmd(s.date).getTime())}`,
+  ].filter(Boolean);
+  // Les consignes importantes de la séance (douleur, reprise, temps) restent visibles, le reste est replié.
+  const key = (n) => /^(Douleur|Doigts douloureux|Séance ramenée|Séance allongée|Pas de limite|Tu as grimpé hier)/.test(n);
+  const shown = s.notes.filter(key);
+  const folded = infos.filter((n) => !shown.includes(n));
+  const guidedOk = !s.climbing;
+  return `<section class="card session${s.reference ? ' ref-session' : ''}${s.bonus ? ' bonus-session' : ''}${s.climbing ? ' climb-session' : ''}" style="--accent:${s.mobility ? 'var(--rest)' : TYPES[s.type].color}">
     <div class="session-head">
-      <span>${s.reference ? '<span class="pill">📏 Référence</span>' : s.mobility ? `<span class="pill">${s.key === 'detente' ? '🌿 Détente' : '🧘 Routine'}</span>` : s.bonus ? '<span class="pill">🔥 Abdos</span>' : `<span class="pill">${TYPES[s.type].label}</span>`}${s.home && !s.reference && !s.mobility ? ' <span class="pill ghost">🏠 Maison</span>' : ''}${s.express ? ' <span class="pill ghost">⚡ Express</span>' : ''}${s.gym ? ' <span class="pill ghost">🎟️ Salle ce jour-là</span>' : ''}</span>
-      <span class="muted">${s.reference || s.bonus ? 'Quand tu veux' : `${slotLabel(s.slot)} · ${s.time}`}</span>
+      <span class="pills"><span class="pill">${pill}</span> ${tags}</span>
+      <span class="muted small">${s.reference || s.bonus ? 'Quand tu veux' : `${slotLabel(s.slot)} · ${s.time}`}</span>
     </div>
-    <h2>${esc(s.title)}</h2>
+    <h2 class="session-title">${esc(s.title)}</h2>
+    <p class="total"><strong>${s.free ? 'Sans limite' : s.duration}</strong> <span class="muted small">${s.free ? 'grimpe à ton rythme' : 'repos compris'}</span></p>
     ${slotSwitch(s, id, log)}
-    <p class="total">⏱ <strong>${s.duration}</strong> au total, repos compris</p>
+    ${s.choosable && !log ? `<div class="seg choice-seg" role="group" aria-label="Au programme">${[['bloc', 'Bloc'], ['voie', 'Voie'], ['mix', 'Les deux']].map(([k, l]) => `<button type="button" data-choice="${id}|${k}|${s.planned}" class="${s.choice === k ? 'active' : ''}">${l}</button>`).join('')}</div>` : ''}
     ${log || s.reference || s.mobility || s.express ? '' : durationPick(s, id)}
-    ${s.slot === 'midi' && !s.minutes && s.totalSeconds > 80 * 60 ? '<p class="small note">🕐 Le midi, tu as 1h20 au plus : choisis un temps dispo plus court si besoin.</p>' : ''}
-    ${s.reference ? '<p class="muted small">Fais les tests reposé, dans l\'ordre, avec les repos indiqués. Note chaque résultat en bas.</p>' : s.mobility ? '' : `<p class="muted small">Semaine ${s.week} · ${s.phase.name} : ${s.phase.note}</p>`}
-    ${s.block && !s.reference && !s.bonus ? `<p class="small block-line">🎯 Bloc <strong>${s.block.name}</strong> (semaine ${s.block.weekIn} sur ${s.block.weeks}) : ${s.block.note}</p>` : ''}
-    ${s.notes.map((n) => `<p class="small note">ℹ️ ${esc(n)}</p>`).join('')}
-    ${s.reference || s.mobility ? '' : `<p class="tip">💡 ${esc(tipFor(s.type === 'cardio' && state.settings.access.course === false ? 'cardioSansCourse' : s.type, parseYmd(s.date).getTime()))}</p>`}
-    <button class="primary guided-btn" data-guided="${id}">▶ Lancer la séance guidée</button>
-    ${log || s.reference || s.bonus || homeOff(state) ? '' : `<button class="express-btn" data-express="${id}">${s.express ? '↩︎ Revenir à la séance prévue' : '⚡ Pas le temps ? Version express (25 min, maison)'}</button>`}
-    ${log || !s.gymable ? '' : `<button class="express-btn" data-gymday="${id}">${s.gym ? '🏠 Revenir à la séance maison' : `🎟️ Je vais ${s.type === 'escalade' ? 'à la salle d\'escalade' : 'à la salle de sport'} ce jour-là`}</button>`}
+    ${s.climbing && !log ? roomLine(s, id) : ''}
+    ${s.slot === 'midi' && !s.minutes && !s.free && s.totalSeconds > 80 * 60 ? `<p class="small note">${icon('clock')} Le midi, tu as 1h20 au plus : choisis un temps dispo plus court si besoin.</p>` : ''}
+    ${shown.map((n) => `<p class="small note">${icon('info')} ${esc(n)}</p>`).join('')}
+    ${folded.length ? `<details class="infos" data-keep="infos-${id}"><summary class="small">${icon('info')} Infos de la séance <span class="muted">· ${folded.length}</span></summary>${folded.map((n) => `<p class="small">${esc(n)}</p>`).join('')}</details>` : ''}
+    ${guidedOk ? `<button class="primary guided-btn" data-guided="${id}">${icon('play')} Lancer la séance guidée</button>` : ''}
+    <div class="alt-links">
+      ${log || s.reference || s.bonus || homeOff(state) ? '' : `<button class="link" data-express="${id}">${s.express ? 'Revenir à la séance prévue' : `${icon('bolt')} Pas le temps ? Version express (25 min, maison)`}</button>`}
+      ${log || !s.gymable ? '' : `<button class="link" data-gymday="${id}">${s.gym ? `${icon('home')} Revenir à la séance maison` : `${icon('ticket')} Je vais ${s.type === 'escalade' ? 'à la salle d\'escalade' : 'à la salle de sport'} ce jour-là`}</button>`}
+    </div>
     <ol class="exercises">
-      ${s.exercises.map((e, i) => `<li class="${done.includes(i) ? 'done' : ''}">
-        <label class="check"><input type="checkbox" data-check="${id}" data-i="${i}" ${done.includes(i) ? 'checked' : ''}>
-          <span><strong>${esc(e.name)}</strong>${e.swap?.to ? `<br><span class="ex-swap">⇄ À la place de ${esc(e.swap.from)}${e.swap.once ? ', aujourd\'hui' : ''}</span>` : ''}<br><span class="small">${esc(e.detail)}</span>
-          <span class="ex-meta">≈ ${fmtDuration(e.seconds)}${e.restAfter ? ` · puis ${fmtDuration(e.restAfter)} de repos avant l'exercice suivant` : ''}</span>
-          ${e.lift ? liftLine(e, s.date) : ''}</span></label>
-        <span class="ex-actions">
-          ${e.info ? `<button class="icon-btn info-btn" data-info="${[].concat(e.info).join(',')}" aria-label="Tuto : ${esc(e.name)}">i</button>` : ''}
-          ${e.lift ? `<button class="icon-btn" data-lift="${id}|${i}" aria-label="Noter mes séries">📒</button>` : ''}
-          ${e.swap && !log ? `<button class="icon-btn" data-swap="${id}|${i}" aria-label="Remplacer : ${esc(e.name)}">⇄</button>` : ''}
-          ${e.timer ? `<button class="icon-btn" data-timer='${esc(JSON.stringify(e.timer))}' aria-label="Lancer le chrono">⏱</button>` : ''}
-        </span>
-      </li>`).join('')}
+      ${s.exercises.map((e, i) => exerciseRow(s, id, e, i, done.includes(i), log)).join('')}
     </ol>
-    ${s.type === 'escalade' && !s.home && !s.reference ? climbLogger(s.date) + projectPanel(s.date, s.key === 'voie' ? 'voie' : 'bloc') : ''}
-    ${s.reference ? benchForm(s.date) : s.mobility ? routineDone(id, log) : log ? `<div class="logged">✓ Séance notée : <strong>${feelLabel(log.feeling)}</strong>${log.completed === false ? ', arrêtée avant la fin' : ''}${log.maxGrade ? `, max ${log.maxGrade}` : ''}${log.zones?.length ? `, douleur ${log.zones.map((z) => ZONES[z].toLowerCase()).join(', ')}` : ''}
+    ${s.type === 'escalade' && !s.home && !s.reference ? dayClimbs(s.date) + projectPanel(s.date, s.key === 'voie' ? 'voie' : 'bloc') : ''}
+    ${s.reference ? benchForm(s.date, s.mode) : s.mobility ? routineDone(id, log) : log ? `<div class="logged">${icon('check')} Séance notée : <strong>${feelLabel(log.feeling)}</strong>${log.completed === false ? ', arrêtée avant la fin' : ''}${log.maxGrade ? `, max ${log.maxGrade}` : ''}${log.zones?.length ? `, douleur ${log.zones.map((z) => ZONES[z].toLowerCase()).join(', ')}` : ''}
         <button class="link" data-unlog="${log.id}">Modifier</button></div>`
     : `<form data-form="log" data-date="${s.date}" data-index="${s.index}" class="stack feedback">
         <h3>Comment ça s'est passé ?</h3>
@@ -796,14 +849,98 @@ function sessionCard(s) {
   </section>`;
 }
 
+// Un exercice : grimper x blocs ou voies se coche passage par passage, le reste garde son chrono.
+function exerciseRow(s, id, e, i, done, log) {
+  const climb = e.climb && !s.home;
+  const n = climb ? progressOf(state, id, i, e) : 0;
+  const restCfg = e.rest ? { mode: 'countdown', seconds: e.rest, label: `Repos · ${e.name}` } : null;
+  const timerBtn = climb
+    ? (restCfg ? `<button class="icon-btn" data-rest='${esc(JSON.stringify(restCfg))}' aria-label="Lancer le repos">${icon('timer')}</button>` : '')
+    : (e.timer ? `<button class="icon-btn" data-timer='${esc(JSON.stringify(e.timer))}' aria-label="Lancer le chrono">${icon('timer')}</button>` : '');
+  const pips = climb ? `<div class="pips" role="group" aria-label="Passages faits">${Array.from({ length: Math.max(e.sets, n) }, (_, k) => `<button type="button" class="pip${k < n ? ' on' : ''}" data-tick="${id}|${i}|${k}" aria-label="${esc(e.setLabels?.[k] ?? `${k + 1}`)}">${esc(e.setLabels?.[k] ?? k + 1)}</button>`).join('')}
+      ${e.climb.log && !log ? `<button type="button" class="pip other" data-climb-other="${id}|${i}">${icon('plus')} Autre</button>` : ''}</div>` : '';
+  return `<li class="${done ? 'done' : ''}${climb ? ' climb-ex' : ''}">
+      ${climb ? `<span class="check"><span class="ex-num">${n}/${e.sets}</span>` : `<label class="check"><input type="checkbox" data-check="${id}" data-i="${i}" ${done ? 'checked' : ''}>`}
+        <span><strong>${esc(e.name)}</strong>${e.swap?.to ? `<br><span class="ex-swap">À la place de ${esc(e.swap.from)}${e.swap.once ? ', aujourd\'hui' : ''}</span>` : ''}<br><span class="small">${esc(e.detail)}</span>
+        ${climb ? '' : `<span class="ex-meta">≈ ${fmtDuration(e.seconds)}${e.restAfter ? ` · puis ${fmtDuration(e.restAfter)} de repos` : ''}</span>`}
+        ${e.lift ? liftLine(e, s.date) : ''}</span>${climb ? '</span>' : '</label>'}
+      <span class="ex-actions">
+        ${e.info ? `<button class="icon-btn info-btn" data-info="${[].concat(e.info).join(',')}" aria-label="Tuto : ${esc(e.name)}">i</button>` : ''}
+        ${e.lift ? `<button class="icon-btn" data-lift="${id}|${i}" aria-label="Noter mes séries">${icon('book')}</button>` : ''}
+        ${e.swap && !log ? `<button class="icon-btn" data-swap="${id}|${i}" aria-label="Remplacer : ${esc(e.name)}">${icon('swap')}</button>` : ''}
+        ${timerBtn}
+      </span>
+      ${pips}
+    </li>`;
+}
+
+// Salle d'escalade du jour et équipements de sa salle d'entraînement (mémorisés, modifiables).
+function roomLine(s, id) {
+  const gyms = state.settings.gyms || [];
+  const gym = gymOf(state.settings, state.settings.climbGym) || gyms[0];
+  const equip = gym?.room?.equip || [];
+  const use = gym?.room?.use ?? equip;
+  const off = !!state.roomOff?.[id];
+  return `<div class="room-line">
+      ${gyms.length > 1 ? `<label class="inline-select">Salle <select data-climbgym="1">${gyms.map((g) => `<option value="${g.id}" ${g.id === gym?.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select></label>` : ''}
+      ${equip.length ? `<details class="room" data-keep="room-${id}"><summary class="small">Salle d'entraînement · ${off ? 'pas aujourd\'hui' : `${use.filter((k) => equip.includes(k)).length} équipement${use.length > 1 ? 's' : ''}`}</summary>
+        <div class="chips">${equip.map((k) => `<button type="button" class="chip${use.includes(k) && !off ? ' on' : ''}" data-equip="${k}" ${off ? 'disabled' : ''}>${esc(EQUIPMENT[k])}</button>`).join('')}</div>
+        <label class="row small"><input type="checkbox" data-roomoff="${id}" ${off ? 'checked' : ''}> Pas de salle d'entraînement aujourd'hui</label>
+      </details>` : ''}
+    </div>`;
+}
+
+// Grimpes notées ce jour-là, et le bouton pour en noter une.
+function dayClimbs(date) {
+  const list = (state.climbs || []).filter((c) => c.date === date);
+  return `<div class="day-climbs">
+      <div class="row-head"><h3>${icon('climb')} Grimpes du jour${list.length ? ` <span class="muted small">· ${list.filter(sentClimb).length} enchaînée${list.filter(sentClimb).length > 1 ? 's' : ''} sur ${list.length}</span>` : ''}</h3>
+        <button class="chip" data-climb-new="${date}">${icon('plus')} Noter</button></div>
+      ${list.length ? climbList(list) : ''}
+    </div>`;
+}
+
+function climbList(list, withDate = false) {
+  return `<ul class="climb-list">${list.map((c) => `<li><span class="grade-tag${c.kind === 'bloc' ? ' bloc' : ''}">${esc(gradeTag(c))}</span>
+      <span class="climb-text">${[withDate ? shortDate(c.date) : '', c.name ? esc(c.name) : (c.kind === 'voie' ? 'Voie' : 'Bloc'), c.style ? CLIMB_STYLES[c.style] : '', c.tries ? plural(c.tries, 'essai') : '', c.level ? `<span class="muted">≈ ${c.grade}</span>` : '', c.project ? 'projet enchaîné' : c.follow ? 'suivi en projet' : ''].filter(Boolean).join(' · ')}</span>
+      ${c.style === 'travail' && !c.follow && !c.project ? `<button class="chip small-chip" data-climb-follow="${c.id}">Suivre</button>` : ''}
+      <button class="link" data-climb-del="${c.id}" aria-label="Retirer">✕</button></li>`).join('')}</ul>`;
+}
+
+// Noter une grimpe : librement (date au choix) ou depuis un exercice de séance (« Autre »).
+function openClimbSheet({ date = ymd(new Date()), kind = lastClimb.kind, target = null, src = null } = {}) {
+  const at = target ? climbAt(state.settings, kind, target) : null;
+  const grade = kind === 'voie' && at ? at.grade : lastClimb.grade ?? GRADES[state.adapt.gradeIdx];
+  const level = kind === 'bloc' && at?.level ? `${at.gym}|${at.level}` : lastClimb.level ?? levelValue(GRADES[state.adapt.gradeIdx], state.settings.climbGym);
+  openSheet(`<form data-form="climb" data-src="${esc(src || '')}" class="stack climb-form">
+      <h2>Noter une grimpe</h2>
+      <label>Date <input type="date" name="date" value="${date}" max="${ymd(new Date())}" ${src ? 'readonly' : ''}></label>
+      ${kindPicker(kind, grade, level)}
+      <fieldset class="form-q"><legend>Résultat</legend><div class="seg">${Object.entries(CLIMB_STYLES).map(([k, l]) => `<label><input type="radio" name="style" value="${k}" required><span>${l}</span></label>`).join('')}</div></fieldset>
+      <div class="grid2">
+        <label>Essais <input type="number" name="tries" min="1" max="50" inputmode="numeric" placeholder="1"></label>
+        <label>Nom (facultatif) <input name="name" maxlength="40" placeholder="Ex. le dévers jaune"></label>
+      </div>
+      <div class="follow-box stack">
+        <label class="row"><input type="checkbox" name="follow"> Suivre comme projet</label>
+        <label>Photo pour le retrouver <input type="file" name="photo" accept="image/*"></label>
+        <p class="small muted">La photo reste sur ce téléphone.</p>
+      </div>
+      <button class="primary">Enregistrer</button>
+    </form>`);
+}
+
 // Temps disponible : la séance est raccourcie en gardant l'essentiel.
+const CLIMB_DURATIONS = [30, 45, 60, 75, 90, 120];
 function durationPick(s, id) {
-  const opts = DURATION_CHOICES.filter((m) => m * 60 < s.fullSeconds - 240);
-  if (!opts.length) return '';
-  return `<label class="duration-pick">⏳ Temps dispo
+  // Escalade : plus court, plus long ou sans limite ; ailleurs, seulement plus court.
+  const opts = s.climbing ? CLIMB_DURATIONS.filter((m) => Math.abs(m * 60 - s.fullSeconds) > 240) : DURATION_CHOICES.filter((m) => m * 60 < s.fullSeconds - 240);
+  if (!opts.length && !s.climbing) return '';
+  return `<label class="duration-pick">${icon('clock')} Temps dispo
       <select data-duration="${id}">
-        <option value="">Séance complète (${durationLabel(s.fullSeconds)})</option>
-        ${opts.map((m) => `<option value="${m}" ${s.minutes === m ? 'selected' : ''}>${m} min</option>`).join('')}
+        <option value="">Séance prévue (${durationLabel(s.fullSeconds)})</option>
+        ${opts.map((m) => `<option value="${m}" ${s.minutes === m ? 'selected' : ''}>${durationLabel(m * 60)}</option>`).join('')}
+        ${s.climbing ? `<option value="free" ${s.free ? 'selected' : ''}>Pas de limite</option>` : ''}
       </select></label>`;
 }
 
@@ -820,24 +957,31 @@ function routineDone(id, log) {
   return `<button class="primary routine-done" data-routine-done="${id}">✓ ${what}</button>`;
 }
 
-const UNIT_SHORT = { répétitions: 'rép.', secondes: 's', kg: 'kg', mètres: 'm' };
+const UNIT_SHORT = { répétitions: 'rép.', secondes: 's', kg: 'kg', mètres: 'm', niveau: '', cotation: '' };
 
-function benchForm(date) {
+function benchForm(date, mode = benchMode(state)) {
   const bench = (state.benchmarks || []).find((b) => b.date === date);
   const summary = benchSummary(state);
   const summaryHtml = summary.length ? `<h3>Ce que ça change dans tes séances</h3><ul class="small bench-summary">${summary.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
+  const other = mode === 'grimpe' ? 'maison' : 'grimpe';
+  const switcher = `<button class="link small" data-bench-mode="${other}">Passer à la référence ${other === 'grimpe' ? 'escalade' : 'à la maison'}</button>`;
   if (bench && editBench !== date) {
-    return `<div class="logged">✓ Résultats du ${parseYmd(date).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })} enregistrés
-        <button class="link" data-bench-edit="${date}">Modifier</button></div>${summaryHtml}`;
+    return `<div class="logged">${icon('check')} Résultats du ${parseYmd(date).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })} enregistrés
+        <button class="link" data-bench-edit="${date}">Modifier</button></div>${summaryHtml}${switcher}`;
   }
-  return `<form data-form="bench" data-date="${date}" class="stack feedback">
+  const field = (t) => {
+    if (t.unit === 'niveau') return levelSelect(t.key, bench?.[`${t.key}Level`] || (bench?.[t.key] ? `|${bench[t.key]}` : ''), t.label, true);
+    if (t.unit === 'cotation') return `<select name="${t.key}" aria-label="${t.label}"><option value="">—</option>${GRADES.map((g) => `<option ${g === bench?.[t.key] ? 'selected' : ''}>${g}</option>`).join('')}</select>`;
+    return `<span class="unit-input"><input type="number" inputmode="numeric" min="0" step="1" name="${t.key}" value="${bench?.[t.key] ?? ''}"><span>${UNIT_SHORT[t.unit]}</span></span>`;
+  };
+  return `<form data-form="bench" data-date="${date}" data-mode="${mode}" class="stack feedback">
       <h3>Tes résultats</h3>
       <div class="grid2">
-        ${BENCH_TESTS.map((t) => `<label>${t.label}${t.optional ? ' (optionnel)' : ''}
-          <span class="unit-input"><input type="number" inputmode="numeric" min="0" step="1" name="${t.key}" value="${bench?.[t.key] ?? ''}"><span>${UNIT_SHORT[t.unit]}</span></span></label>`).join('')}
+        ${benchTests(mode).map((t) => `<label>${t.label}${t.optional ? ' (optionnel)' : ''} ${field(t)}</label>`).join('')}
       </div>
       <p class="small muted">Laisse vide un test que tu n'as pas fait : l'ancienne valeur est gardée.</p>
       <button class="primary">Enregistrer et adapter mes séances</button>
+      ${switcher}
     </form>`;
 }
 
@@ -929,8 +1073,8 @@ function renderWeek() {
 function renderTimer() {
   const mode = timer.cfg.mode;
   const todays = sessionsOn(new Date(), state);
-  return `${guided && !guided.done ? `<button class="primary guided-btn" data-action="resume-guided">▶ Reprendre la séance guidée</button>`
-    : todays.map((s) => `<button class="primary guided-btn" data-guided="${s.date}#${s.index}">▶ Séance guidée : ${esc(s.title)} (${s.duration})</button>`).join('')}
+  return `${guided && !guided.done ? `<button class="primary guided-btn" data-action="resume-guided">${icon('play')} Reprendre la séance guidée</button>`
+    : todays.filter((s) => !s.climbing).map((s) => `<button class="primary guided-btn" data-guided="${s.date}#${s.index}">${icon('play')} Séance guidée : ${esc(s.title)} (${s.duration})</button>`).join('')}
     <div class="seg tabs" role="tablist">
       ${[['stopwatch', 'Chrono'], ['countdown', 'Minuteur'], ['interval', 'Intervalles']].map(([m, l]) => `<button data-tmode="${m}" class="${mode === m ? 'active' : ''}">${l}</button>`).join('')}
     </div>
@@ -1068,17 +1212,17 @@ function renderStats() {
   const a = state.adapt;
   const pct = (v) => `${Math.round(v * 100)} %`;
   return `<h1>Suivi</h1>
-    ${seasonCard()}
     <div class="tiles">
       <div class="tile"><span class="big-num">${month}</span><span>séances ce mois</span></div>
       <div class="tile"><span class="big-num">${doneWeek}/${planned || 0}</span><span>prévues réalisées cette semaine</span></div>
       <div class="tile"><span class="big-num">${GRADES[a.gradeIdx]}</span><span>niveau cible escalade</span></div>
     </div>
-    ${routines || relax ? `<p class="small muted center">${[routines ? `🧘 Routine nuque et dos : ${routines} fois` : '', relax ? `🌿 Parcours détente : ${relax} fois` : ''].filter(Boolean).join(' · ')} ces 7 derniers jours.</p>` : ''}
+    ${routines || relax ? `<p class="small muted center">${[routines ? `Routine nuque et dos : ${routines} fois` : '', relax ? `Parcours détente : ${relax} fois` : ''].filter(Boolean).join(' · ')} ces 7 derniers jours.</p>` : ''}
+    <section class="card climb-stats">${climbStats()}</section>
+    ${projectsCard()}
+    ${seasonCard()}
     <section class="card"><h2>Séances par semaine</h2>${weeklyBars(training)}</section>
     <section class="card"><h2>Ressenti</h2>${feelingDots(training)}</section>
-    <section class="card"><h2>Escalade</h2>${climbStats()}</section>
-    ${projectsCard()}
     <section class="card"><h2>Carnet de charges</h2>${liftTable()}</section>
     <section class="card"><h2>Intensité du programme</h2>
       <p class="muted small">100 % = programme de base. L'appli ajuste selon ton ressenti.</p>
@@ -1274,15 +1418,6 @@ function recipeView(r) {
 }
 
 // Sur Aujourd'hui : le repas prévu ce soir, ou une idée selon la séance du jour.
-function mealCard(today) {
-  const day = foodState().plan[today] || {};
-  const planned = Object.entries(SLOTS).map(([slot, label]) => [label, day[slot]]).filter(([, v]) => v);
-  if (planned.length) {
-    return `<section class="card meal-card"><h2>🍽️ Au menu</h2><ul class="meal-list">${planned.map(([label, v]) => `<li><span class="muted small">${label}</span>${recipeById(v) ? `<button class="link strong" data-recipe="${v}" data-go-food>${esc(recipeById(v).name)}</button>` : `<span>${OUTSIDE[v]}</span>`}</li>`).join('')}</ul></section>`;
-  }
-  const { dinners } = suggestMeals(trainingOn(new Date()).length > 0, new Date());
-  return `<section class="card meal-card"><p class="small">🍽️ Idée pour ce soir : <button class="link strong" data-recipe="${dinners[0].id}" data-go-food>${esc(dinners[0].name)}</button></p></section>`;
-}
 
 // ---------- Objectif de saison ----------
 const KIND_LABEL = { voie: 'voie', bloc: 'bloc' };
@@ -1291,7 +1426,7 @@ const GAIN_LABEL = { pullups: ['tractions', ''], hang: ['suspension', ' s'], gri
 function seasonCard() {
   const st = seasonStatus(state);
   if (!st) {
-    return `<section class="card season-card"><h2>🎯 Objectifs de saison</h2>
+    return `<section class="card season-card"><h2>${icon('target')} Objectifs de saison</h2>
       <p class="small muted">Fixe une cotation en voie (7a en juin, par exemple) et un niveau en bloc dans ta salle : tes cycles s'enchaînent en blocs base, force, force-endurance et performance, puis deux semaines d'affûtage avant chaque date.</p>
       <button data-go="settings">Fixer un objectif</button></section>`;
   }
@@ -1309,13 +1444,13 @@ function seasonCard() {
       ahead: `En avance : <strong>${show(g, x.current)}</strong> pour ${show(g, x.expected)} attendu cette semaine. 🎉`,
       reached: `Objectif atteint : <strong>${show(g, x.current)}</strong> enchaîné ! Fixe-toi le suivant dans Réglages.`,
     }[x.pace];
-    return `<div class="goal-line"><h3>🎯 ${esc(goalLabel(g))}${g.gym && gymOf(state.settings, g.gym) ? ` <span class="muted small">· ${esc(gymOf(state.settings, g.gym).name)}</span>` : ''}</h3>
+    return `<div class="goal-line"><h3>${esc(goalLabel(g))}${g.gym && gymOf(state.settings, g.gym) ? ` <span class="muted small">· ${esc(gymOf(state.settings, g.gym).name)}</span>` : ''}</h3>
       <p class="small muted">Le ${date}, ${when}.</p><p class="small">${pace}</p></div>`;
   };
   const gains = st.gains.map((g) => `${GAIN_LABEL[g.key][0]} ${g.delta > 0 ? '+' : ''}${g.delta}${GAIN_LABEL[g.key][1]}`);
   const monday = (w) => { const d = parseYmd(state.settings.startDate); d.setDate(d.getDate() + 7 * (w - 1)); return d; };
   return `<section class="card season-card">
-      <h2>🎯 ${st.goals.length > 1 ? 'Objectifs de saison' : esc(goalLabel(st.goals[0].goal))}</h2>
+      <h2>${icon('target')} ${st.goals.length > 1 ? 'Objectifs de saison' : esc(goalLabel(st.goals[0].goal))}</h2>
       ${seasonChart(st, state.settings.startDate)}
       ${block ? `<p class="small">Bloc en cours : <strong>${block.name}</strong>, semaine ${block.weekIn} sur ${block.weeks}. ${block.note}</p>` : ''}
       ${st.goals.map(goalLine).join('')}
@@ -1323,25 +1458,34 @@ function seasonCard() {
       <details data-keep="blocks"><summary class="small">Tous les blocs</summary>
         <table class="table"><tbody>${st.plans.map((plan) => `${plan.blocks.map((b) => `<tr class="${block && week(b) ? 'cur' : ''}"><td>${BLOCKS[b.phase].name}</td>
           <td class="num">${b.to - b.from + 1} sem.</td><td class="num">${shortDate(ymd(monday(b.from)))}</td></tr>`).join('')}
-          <tr class="goal-row"><td colspan="2">🎯 ${plan.goals.map((g) => esc(goalLabel(g))).join(' et ')}</td><td class="num">${shortDate(plan.date)}</td></tr>`).join('')}</tbody></table>
+          <tr class="goal-row"><td colspan="2">${plan.goals.map((g) => esc(goalLabel(g))).join(' et ')}</td><td class="num">${shortDate(plan.date)}</td></tr>`).join('')}</tbody></table>
       </details>
     </section>`;
   function week(b) { return st.week >= b.from && st.week <= b.to; }
 }
 
+// Escalade dans Suivi : un sélecteur (bloc d'une salle, bloc toutes salles, voie), puis volume, pyramide, max par mois, carnet.
 function climbStats() {
   const climbs = state.climbs || [];
-  if (!climbs.length) return gradeLine(state.logs);
-  const since = new Date();
-  since.setDate(since.getDate() - 56);
-  const recent = climbs.filter((c) => sentClimb(c) && c.date >= ymd(since));
-  const max = (kind) => recent.filter((c) => c.kind === kind).reduce((m, c) => Math.max(m, GRADES.indexOf(c.grade)), -1);
-  const goal = GRADES.indexOf('7a');
-  const voie = max('voie');
-  const bloc = max('bloc');
-  const gap = voie < 0 ? '' : voie >= goal ? ' · objectif 7a atteint 🎉' : ` · encore ${goal - voie} cotation${goal - voie > 1 ? 's' : ''} avant le 7a`;
-  return `<p class="small">Sur 8 semaines : max en voie <strong>${voie < 0 ? '–' : GRADES[voie]}</strong>${gap}, en bloc <strong>${bloc < 0 ? '–' : GRADES[bloc]}</strong>.</p>
-    ${climbChart(climbs)}${climbPyramid(climbs)}`;
+  const gyms = state.settings.gyms || [];
+  const sel = climbSel || `bloc|${state.settings.climbGym || gyms[0]?.id || ''}`;
+  const [kind, gym] = sel.split('|');
+  const list = selectClimbs(climbs, kind, gym || null);
+  const since = new Date(); since.setDate(since.getDate() - 56);
+  const sum = climbSummary(list, ymd(since));
+  const opts = [...gyms.map((g) => [`bloc|${g.id}`, `Bloc · ${g.name}`]), ['bloc', 'Bloc · toutes salles'], ['voie', 'Voie']];
+  const recent = [...climbs].sort((x, y) => y.date.localeCompare(x.date)).slice(0, 12);
+  return `<div class="row-head"><h2>${icon('climb')} Escalade</h2><button class="chip" data-climb-new="">${icon('plus')} Noter une grimpe</button></div>
+    <div class="chips sel-chips">${opts.map(([v, l]) => `<button class="chip${v === sel ? ' on' : ''}" data-climb-sel="${v}">${esc(l)}</button>`).join('')}</div>
+    <div class="tiles">
+      <div class="tile"><span class="big-num">${sum.total}</span><span>grimpes en 8 semaines</span></div>
+      <div class="tile"><span class="big-num">${sum.sends}</span><span>enchaînées</span></div>
+      <div class="tile"><span class="big-num">${sum.flashRate == null ? '–' : `${sum.flashRate} %`}</span><span>en flash</span></div>
+    </div>
+    <h3>Volume par semaine</h3>${volumeBars(weeklyVolume(list, 8))}
+    <h3>Pyramide (8 semaines)</h3>${levelPyramid(pyramid(climbs, state.settings, kind, gym || null, ymd(since)))}
+    <h3>Niveau max par mois</h3>${monthlyBars(monthlyMax(climbs, state.settings, kind, gym || null))}
+    ${climbs.length ? `<details data-keep="climb-log"><summary class="small">Dernières grimpes</summary>${climbList(recent, true)}</details>` : ''}`;
 }
 
 function liftTable() {
@@ -1366,9 +1510,10 @@ function benchTable() {
   const d = (b) => parseYmd(b.date).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
   const rows = BENCH_TESTS.filter((t) => list.some((b) => b[t.key])).map((t) => {
     const vals = list.map((b) => b[t.key]);
-    const known = vals.filter((v) => v != null);
+    const known = vals.filter((v) => typeof v === 'number');
     const delta = known.length > 1 ? known.at(-1) - known.at(-2) : null;
-    return `<tr><td>${t.label}</td>${vals.map((v) => `<td class="num">${v ?? '–'}</td>`).join('')}
+    const shown = (b, v) => (b[`${t.key}Level`] ? esc(b[`${t.key}Level`].split('|')[1] || v) : v ?? '–');
+    return `<tr><td>${t.label}</td>${list.map((b, k) => `<td class="num">${shown(b, vals[k])}</td>`).join('')}
       <td class="num">${delta == null ? '' : delta > 0 ? `<span class="up">▲ +${delta}</span>` : delta < 0 ? `<span class="down">▼ ${delta}</span>` : '='}</td></tr>`;
   }).join('');
   return `<p class="small muted">${due.due ? 'Une nouvelle prise de référence est conseillée.' : `Prochaine dans ${due.inDays} jours.`}</p>
@@ -1415,6 +1560,9 @@ function renderSettings() {
       <p class="small muted">${REPRISE_WEEKS} semaines progressives après une pause : grimpe facile sur grosses prises, puis premiers essais à ta limite, puis projets et suspensions sous-max à la Smart Board (pas de poutre avant la semaine 5, jamais de campus). Laisse vide pour le programme normal.</p>
       <label>Reprise le (lundi) <input type="date" name="climbRestart" value="${s.climbRestart || ''}"></label>
       ${rw ? `<p class="small">En cours : semaine ${rw} sur ${REPRISE_WEEKS}.</p>` : ''}
+      <h2>Affichage</h2>
+      <label>Thème <select name="theme">${[['dark', 'Sombre'], ['light', 'Clair'], ['auto', 'Selon le téléphone']].map(([v, l]) => `<option value="${v}" ${(s.theme || 'dark') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label>Prise de référence <select name="benchMode">${[['', 'Selon mes accès'], ['grimpe', 'À la salle d\'escalade'], ['maison', 'À la maison']].map(([v, l]) => `<option value="${v}" ${(s.benchMode || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <h2>Chrono</h2>
       <label class="row"><input type="checkbox" name="sound" ${s.sound ? 'checked' : ''}> Signal sonore</label>
       <label class="row"><input type="checkbox" name="vibrate" ${s.vibrate ? 'checked' : ''}> Vibration</label>
@@ -1560,6 +1708,47 @@ document.addEventListener('click', async (e) => {
   const d = t.dataset;
   if (d.go) return go(d.go);
   if (d.timer) return loadTimer(JSON.parse(d.timer));
+  if (d.rest) return startRest(JSON.parse(d.rest));
+  if (d.restStop !== undefined) { timer.reset({ mode: 'stopwatch' }); releaseWake(); return paintRestBar(); }
+  if (d.tick) {
+    const [id, i, k] = d.tick.split('|');
+    const s = findSession(id);
+    const e = s.exercises[Number(i)];
+    tick(state, id, Number(i), e, Number(k), s.date);
+    persist(); render();
+    // Après un passage, le repos se lance tout seul tant que l'exercice n'est pas fini.
+    const n = progressOf(state, id, Number(i), e);
+    if (n > Number(k) && n < e.sets && e.rest) startRest({ mode: 'countdown', seconds: e.rest, label: `Repos · ${e.name}` }, true);
+    return;
+  }
+  if (d.climbOther) {
+    const [id, i] = d.climbOther.split('|');
+    const s = findSession(id);
+    const e = s.exercises[Number(i)];
+    const k = progressOf(state, id, Number(i), e);
+    return openClimbSheet({ date: s.date, kind: e.climb.kind, target: e.setLabels?.[k] ?? e.climb.target, src: `${id}|${i}` });
+  }
+  if (d.climbNew !== undefined) return openClimbSheet({ date: d.climbNew || ymd(new Date()) });
+  if (d.climbFollow) return openFollowSheet(d.climbFollow);
+  if (d.choice) {
+    const [date, idx, choice, planned] = d.choice.split(/[#|]/);
+    setClimbChoice(state, `${date}#${idx}`, choice, planned);
+    persist(); return render();
+  }
+  if (d.equip) {
+    const gym = gymOf(state.settings, state.settings.climbGym) || state.settings.gyms[0];
+    const use = new Set(gym.room.use ?? gym.room.equip);
+    if (use.has(d.equip)) use.delete(d.equip); else use.add(d.equip);
+    gym.room = { ...gym.room, use: gym.room.equip.filter((k) => use.has(k)) };
+    persist(); return render();
+  }
+  if (d.benchMode) { state.settings.benchMode = d.benchMode; editBench = null; userOpen.ref = true; persist(); return render(); }
+  if (d.climbSel) { climbSel = d.climbSel; return render(); }
+  if (d.today) {
+    userOpen[d.today] = true;
+    render();
+    return document.querySelector(`[data-keep="${d.today}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
   if (d.info !== undefined && d.info) return openGuide(d.info);
   if (d.action === 'close-sheet') { closeSheet(); return; }
   if (d.guided) return startGuided(d.guided);
@@ -1831,12 +2020,21 @@ document.addEventListener('change', (e) => {
     t.closest('li').classList.toggle('done', t.checked);
     return save(state);
   }
+  if (t.dataset.climbgym) {
+    state.settings.climbGym = t.value;
+    persist(); return render();
+  }
+  if (t.dataset.roomoff) {
+    state.roomOff = { ...(state.roomOff || {}) };
+    if (t.checked) state.roomOff[t.dataset.roomoff] = true; else delete state.roomOff[t.dataset.roomoff];
+    persist(); return render();
+  }
   if (t.dataset.duration) {
     state.durations = { ...(state.durations || {}) };
-    if (t.value) state.durations[t.dataset.duration] = Number(t.value); else delete state.durations[t.dataset.duration];
+    if (t.value) state.durations[t.dataset.duration] = t.value === 'free' ? 'free' : Number(t.value); else delete state.durations[t.dataset.duration];
     delete state.checks[t.dataset.duration];
     persist(); render();
-    return toast(t.value ? `Séance ramenée à ${t.value} min environ : l'essentiel est gardé.` : 'Séance complète rétablie.', 2500);
+    return toast(t.value === 'free' ? 'Pas de limite : grimpe à ton rythme.' : t.value ? `Séance ajustée à ${durationLabel(Number(t.value) * 60)} environ.` : 'Séance prévue rétablie.', 2500);
   }
   if (t.dataset.plan) {
     const [date, slot] = t.dataset.plan.split('|');
@@ -1892,7 +2090,7 @@ document.addEventListener('change', (e) => {
   }
 });
 
-document.addEventListener('submit', (e) => {
+document.addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = e.target;
   const fd = new FormData(f);
@@ -1951,19 +2149,47 @@ document.addEventListener('submit', (e) => {
   if (kind === 'climb') {
     const kindV = fd.get('kind');
     const at = kindV === 'bloc' ? parseLevel(fd.get('level')) : { grade: fd.get('grade') };
-    const climb = { id: `${Date.now()}`, date: f.dataset.date, kind: kindV, ...at, style: fd.get('style') };
-    state.climbs = [...(state.climbs || []), climb];
-    lastClimb = kindV === 'bloc'
-      ? { ...lastClimb, kind: 'bloc', level: fd.get('level'), gym: at.gym ?? lastClimb.gym, open: climb.date }
-      : { ...lastClimb, kind: 'voie', grade: climb.grade, open: climb.date };
+    const date = fd.get('date') || ymd(new Date());
+    const src = f.dataset.src || undefined;
+    const c = addClimb(state, { date, kind: kindV, ...at, style: fd.get('style'), tries: Number(fd.get('tries')) || undefined, name: String(fd.get('name') || '').trim() || undefined, src });
+    if (src) {
+      const [id, i] = src.split('|');
+      const e = findSession(id)?.exercises[Number(i)];
+      if (e) syncCheck(state, id, Number(i), e);
+    }
+    lastClimb = kindV === 'bloc' ? { ...lastClimb, kind: 'bloc', level: fd.get('level'), gym: at.gym ?? lastClimb.gym } : { ...lastClimb, kind: 'voie', grade: c.grade };
+    const msgs = [`${kindV === 'voie' ? 'Voie' : 'Bloc'} ${esc(gradeTag(c))} noté${kindV === 'voie' ? 'e' : ''} (${CLIMB_STYLES[c.style].toLowerCase()}).`];
+    if (!src) { const m = adaptFromClimbs(state, date); if (m) msgs.push(m); }
+    if (fd.get('follow')) {
+      const p = followClimb(state, c.id);
+      msgs.push(`Suivi comme projet : ${esc(p.name)}.`);
+      const photo = fd.get('photo');
+      if (photo?.size) savePhoto(p.id, photo).catch(() => toast('Photo non enregistrée sur ce téléphone.'));
+    }
+    closeSheet();
     persist(); render();
-    return toast(`${kindV === 'voie' ? 'Voie' : 'Bloc'} ${gradeTag(climb)} noté${kindV === 'voie' ? 'e' : ''} (${CLIMB_STYLES[climb.style].toLowerCase()}).`, 2000);
+    return toast(msgs.join('<br>'), msgs.length > 1 ? 4500 : 2200);
   }
+  if (kind === 'follow') {
+    const p = followClimb(state, f.dataset.id, { name: String(fd.get('name') || '').trim() });
+    const photo = fd.get('photo');
+    if (photo?.size) await savePhoto(p.id, photo).catch(() => toast('Photo non enregistrée sur ce téléphone.'));
+    closeSheet();
+    persist(); render();
+    return toast(`Projet ajouté : ${esc(p.name)}. Retrouve-le dans tes séances et dans Suivi.`, 3000);
+  }
+
   if (kind === 'bench') {
     const entry = { date: f.dataset.date };
-    BENCH_TESTS.forEach(({ key }) => { const v = Number(fd.get(key)); if (v > 0) entry[key] = v; });
+    benchTests(f.dataset.mode).forEach(({ key, unit }) => {
+      const raw = fd.get(key);
+      if (unit === 'niveau') { if (raw) { const at = parseLevel(raw); entry[key] = at.grade; if (at.level) entry[`${key}Level`] = raw; } } else if (unit === 'cotation') { if (raw) entry[key] = raw; } else if (Number(raw) > 0) entry[key] = Number(raw);
+    });
     if (Object.keys(entry).length === 1) return toast('Note au moins un résultat.');
-    state.benchmarks = [...(state.benchmarks || []).filter((b) => b.date !== entry.date), entry].sort((a, b) => a.date.localeCompare(b.date));
+    const before = (state.benchmarks || []).find((b) => b.date === entry.date) || {};
+    const merged = { ...before, ...entry };
+    state.benchmarks = [...(state.benchmarks || []).filter((b) => b.date !== entry.date), merged].sort((a, b) => a.date.localeCompare(b.date));
+    applyClimbBench(state, merged);
     editBench = null;
     userOpen.ref = true;
     persist(); render();
@@ -1993,6 +2219,8 @@ document.addEventListener('submit', (e) => {
     s.climbRestart = restart ? ymd(mondayOf(parseYmd(restart))) : '';
     // Abonnement escalade repris : la reprise démarre cette semaine si aucune date n'est choisie.
     if (s.access.escalade && !climbBefore && !restart) s.climbRestart = ymd(mondayOf(new Date()));
+    s.theme = fd.get('theme') || 'dark';
+    if (fd.get('benchMode')) s.benchMode = fd.get('benchMode'); else delete s.benchMode;
     s.sound = !!fd.get('sound');
     s.vibrate = !!fd.get('vibrate');
     s.voice = !!fd.get('voice');
@@ -2046,6 +2274,10 @@ function gymsForm() {
       ${gyms.map((g, gi) => `<fieldset class="gym">
         <label>Nom <input name="name-${gi}" maxlength="40" value="${esc(g.name)}"></label>
         <label>Niveaux, séparés par des virgules <input name="levels-${gi}" value="${esc(g.levels.map((l) => l.name).join(', '))}"></label>
+        <fieldset class="room-equip"><legend class="small">Salle d'entraînement</legend>
+          <div class="chips">${Object.entries(EQUIPMENT).map(([k, l]) => `<label class="chip-check"><input type="checkbox" name="equip-${gi}" value="${k}" ${g.room?.equip?.includes(k) ? 'checked' : ''}><span>${esc(l)}</span></label>`).join('')}</div>
+          <p class="small muted">Aucun coché : pas de salle d'entraînement, l'échauffement se fait en grimpant.</p>
+        </fieldset>
         <details data-keep="eq-${gi}"><summary class="small">Équivalences en cotation</summary>
           <div class="eq-grid">${g.levels.map((l, li) => `<label>${esc(l.name)} <select name="eq-${gi}-${li}">${SCALE.map((x) => `<option ${x === l.grade ? 'selected' : ''}>${x}</option>`).join('')}</select></label>`).join('')}</div>
         </details>
@@ -2068,7 +2300,11 @@ function applyGyms(fd) {
       const spread = SCALE[Math.round(1 + (names.length > 1 ? li / (names.length - 1) : 0.5) * 9)];
       return { name, grade: SCALE.includes(picked) ? picked : spread };
     });
-    return { ...g, name: String(fd.get(`name-${gi}`) || g.name).trim() || g.name, levels };
+    const equip = fd.getAll(`equip-${gi}`).filter((k) => EQUIPMENT[k]);
+    const use = (g.room?.use ?? g.room?.equip ?? equip).filter((k) => equip.includes(k));
+    const added = equip.filter((k) => !(g.room?.equip || []).includes(k));
+    const room = equip.length ? { equip, use: [...use, ...added] } : null;
+    return { ...g, name: String(fd.get(`name-${gi}`) || g.name).trim() || g.name, levels, room };
   });
   // Les blocs et projets notés dans un niveau suivent sa nouvelle équivalence.
   const regrade = (x) => {
@@ -2082,6 +2318,10 @@ function applyGyms(fd) {
 $('#sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') closeSheet(); });
 
 // ---------- Démarrage ----------
+const NAV_ICONS = { today: 'today', week: 'week', timer: 'timer', food: 'food', stats: 'stats' };
+document.querySelectorAll('nav [data-go]').forEach((b) => { b.querySelector('span').innerHTML = icon(NAV_ICONS[b.dataset.go]); });
+$('.top-settings').innerHTML = icon('settings');
+$('.brand-mark').innerHTML = icon('climb');
 bindTooltips(document.body);
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').catch(() => {});
