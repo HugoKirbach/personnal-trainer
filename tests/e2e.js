@@ -23,7 +23,7 @@ try {
   // Démarre le programme un lundi connu, avec une séance de bloc aujourd'hui.
   await page.clock.install({ time: new Date('2026-10-28T18:30:00') });
   await page.goto(`http://localhost:${PORT}/`);
-  await page.waitForSelector('.session');
+  await page.waitForSelector(PLAN);
   check((await page.textContent('#week-badge')).includes('Semaine 1'), 'badge de semaine');
   check((await page.textContent(`${PLAN} h2`)).includes('Force grimpe à la maison'), 'sans abonnement : séance maison');
   await shot('0-maison');
@@ -33,12 +33,14 @@ try {
     for (const o of [a, b, c]) await page.click(`.form-card label:has-text("${o}")`);
     await page.click('[data-form="form"] button.primary');
   };
+  await page.click('.form-card > summary');
   check(await page.isVisible('[data-form="form"]'), 'questionnaire de forme proposé');
   await answer('Mauvais', 'Fatigué', 'Légères');
   check((await page.textContent('.form-card')).includes('Petite forme'), 'petite forme affichée');
   check((await page.textContent(PLAN)).includes('une série de moins'), 'séance allégée');
   await shot('0i-forme');
   await page.click('[data-form-edit]');
+  if (!(await page.isVisible('[data-form="form"]'))) await page.click('.form-card > summary');
   await answer('Bon', 'Normale', 'Aucune');
   check((await page.textContent('.form-card')).includes('Forme normale'), 'forme normale');
   check(!(await page.textContent(PLAN)).includes('une série de moins'), 'séance prévue rétablie');
@@ -78,7 +80,7 @@ try {
   await page.click('#g-nextbtn');
   await page.click('#g-quit');
   await page.click('#g-quit');
-  await page.waitForSelector('.session');
+  await page.waitForSelector(PLAN);
   check((await page.textContent(`${PLAN} .ex-lift.done`)).includes('6 · 5 · 5'), 'série enregistrée depuis la séance guidée');
 
   // Douleur aux doigts : exercices retirés, puis rétablis.
@@ -117,7 +119,7 @@ try {
   await shot('0g-abdos');
 
   // Parcours détente : zones de courbatures proposées puis cochées, noté d'un geste.
-  check((await page.$$eval('#main > *', (els) => els.map((e) => e.className))).indexOf('card meal-card') === 1, 'idée repas juste sous la date');
+  check((await page.$$eval('#main > *', (els) => els.map((e) => e.className))).indexOf('meal-line') === 1, 'idée repas juste sous la date');
   await page.click('.relax-wrap summary');
   check((await page.textContent('.relax-wrap h2')).includes('Parcours détente'), 'parcours détente');
   const relaxBefore = await page.textContent('.relax-wrap summary');
@@ -160,8 +162,32 @@ try {
   await page.click('[data-form="settings"] button.primary');
   await page.click('nav [data-go="today"]');
   check((await page.textContent(`${PLAN} h2`)).includes('Escalade bloc'), 'avec abonnement : séance de bloc');
-  check(/au total/.test(await page.textContent(`${PLAN} .total`)), 'temps total affiché');
-  check((await page.textContent('.ex-meta >> nth=0')).includes('de repos avant l\'exercice suivant'), 'repos entre exercices affiché');
+  check(/repos compris/.test(await page.textContent(`${PLAN} .total`)), 'temps total affiché');
+  check((await page.textContent(`${PLAN} .ex-meta >> nth=0`)).includes('de repos'), 'repos entre exercices affiché');
+  check(!(await page.isVisible(`${PLAN} [data-guided]`)), 'pas de séance guidée en escalade');
+
+  // Bloc, voie ou les deux ; temps dispo sans limite ; salle d'entraînement du jour.
+  await page.click(`${PLAN} [data-choice$="|mix|bloc"]`);
+  check((await page.textContent(`${PLAN} h2`)).includes('bloc et voie'), 'séance bloc et voie');
+  await page.click(`${PLAN} [data-choice$="|bloc|bloc"]`);
+  await page.selectOption(`${PLAN} [data-duration]`, 'free');
+  check((await page.textContent(`${PLAN} .total`)).includes('Sans limite'), 'pas de limite de temps');
+  await page.selectOption(`${PLAN} [data-duration]`, '');
+  check((await page.textContent(`${PLAN} .exercises`)).includes('Traversées du pan bois'), 'échauffement au pan bois');
+  await page.click(`${PLAN} .room > summary`);
+  await page.click(`${PLAN} [data-equip="pan"]`);
+  check(!(await page.textContent(`${PLAN} .exercises`)).includes('Traversées du pan bois'), 'pan décoché : pas de traversées');
+  await page.click(`${PLAN} [data-equip="pan"]`);
+  await page.click(`${PLAN} label:has([data-roomoff])`);
+  check(!(await page.textContent(`${PLAN} .exercises`)).includes('Activation'), 'pas de salle d\'entraînement aujourd\'hui');
+  await page.click(`${PLAN} label:has([data-roomoff])`);
+
+  // Blocs cochés un par un : au carnet, repos lancé sans quitter la séance.
+  await page.click(`${PLAN} li:has-text("Montée en température") [data-tick] >> nth=0`);
+  check((await page.textContent(`${PLAN} li:has-text("Montée en température") .ex-num`)).startsWith('1/'), 'passage coché');
+  check(await page.isVisible('#restbar'), 'repos lancé dans la barre');
+  check((await page.textContent(`${PLAN} .day-climbs`)).includes('Bleu'), 'passage noté au carnet');
+  await page.click('[data-rest-stop]');
   await shot('1-aujourdhui');
 
   // Créneau : la séance du soir passe au midi, puis revient.
@@ -171,10 +197,12 @@ try {
   check((await page.textContent(`${PLAN} .session-head`)).includes('Soir'), 'séance revenue au soir');
 
   // Carnet d'escalade : un bloc enchaîné, repris dans la cotation max.
-  await page.click(`${PLAN} .climbs summary`);
-  check(!(await page.isVisible(`${PLAN} [data-form="climb"] select[name=grade]`)), 'bloc : niveaux de la salle plutôt que cotation');
-  await page.selectOption(`${PLAN} [data-form="climb"] select[name=level]`, 'g1|Rose');
-  await page.click(`${PLAN} [data-form="climb"] button`);
+  await page.click(`${PLAN} [data-climb-new]`);
+  check(!(await page.isVisible('#sheet [data-form="climb"] select[name=grade]')), 'bloc : niveaux de la salle plutôt que cotation');
+  check(!(await page.$eval('#sheet', (el) => !!el.querySelector('input[name=style]:checked'))), 'aucun résultat coché par défaut');
+  await page.selectOption('#sheet select[name=level]', 'g1|Rose');
+  await page.click('#sheet label:has(input[name=style][value=enchaine])');
+  await page.click('#sheet button.primary');
   const climbLine = await page.textContent(`${PLAN} .climb-list`);
   check(climbLine.includes('Rose') && climbLine.includes('≈ 6b'), 'bloc noté dans le niveau de la salle');
   check((await page.textContent(`${PLAN} [data-form="log"] select[name=maxGrade] option:checked`)).includes('Rose'), 'cotation max avec les niveaux des salles');
@@ -201,8 +229,23 @@ try {
   check((await page.textContent(`${PLAN} .projects summary`)).includes('1 en cours'), 'croix retirée : projet rouvert');
   check((await page.inputValue('[data-form="log"] select[name=maxGrade]')) === '6b', 'cotation max inchangée');
 
-  // Prise de référence : saisie des résultats et adaptation.
-  check(await page.isVisible('.bench-wrap[open]'), 'prise de référence proposée');
+  // Bloc en travail suivi comme projet, avec sa photo.
+  await page.click(`${PLAN} [data-climb-new]`);
+  await page.selectOption('#sheet select[name=level]', 'g1|Noir');
+  await page.click('#sheet label:has(input[name=style][value=travail])');
+  check(await page.isVisible('#sheet .follow-box'), 'suivre comme projet proposé en travail');
+  await page.fill('#sheet input[name=tries]', '3');
+  await page.fill('#sheet input[name=name]', 'Le toit noir');
+  await page.check('#sheet input[name=follow]');
+  await page.setInputFiles('#sheet input[name=photo]', fileURLToPath(new URL('../icons/icon-192.png', import.meta.url)));
+  await page.click('#sheet button.primary');
+  check((await page.textContent(`${PLAN} .projects`)).includes('Le toit noir'), 'projet suivi depuis la grimpe');
+  check((await page.textContent(`${PLAN} .climb-list`)).includes('suivi en projet'), 'grimpe liée au projet');
+
+  // Prise de référence : saisie des résultats et adaptation (version maison, puis escalade).
+  await page.click('.bench-wrap > summary');
+  check((await page.textContent('.bench-wrap summary')).includes('escalade'), 'référence escalade d\'office avec l\'abonnement');
+  await page.click('.bench-wrap [data-bench-mode="maison"]');
   await page.fill('[data-form="bench"] input[name=pullups]', '8');
   await page.fill('[data-form="bench"] input[name=hang]', '50');
   await page.fill('[data-form="bench"] input[name=gripper]', '40');
@@ -211,6 +254,15 @@ try {
   check((await page.textContent('#toast')).includes('Pince : 28 kg'), 'résumé de l\'adaptation');
   await shot('0c-reference');
   check((await page.textContent('.abs-wrap h2')).includes('en salle'), 'parcours abdos en salle avec l\'abonnement');
+  // Référence escalade : bloc et voie max recalent le niveau cible.
+  await page.click('[data-bench-edit]');
+  await page.click('.bench-wrap [data-bench-mode="grimpe"]');
+  if (!(await page.isVisible('[data-form="bench"]'))) await page.click('[data-bench-edit]');
+  await page.selectOption('[data-form="bench"] select[name=blocMax]', 'g1|Rouge');
+  await page.selectOption('[data-form="bench"] select[name=voieMax]', '6b');
+  await page.click('[data-form="bench"] button.primary');
+  check((await page.textContent('#toast')).includes('Niveau cible escalade : 6c'), 'niveau cible recalé par la référence escalade');
+  await page.click('.bench-wrap [data-bench-mode="maison"]');
 
   // Prise de référence guidée : résultat saisi à la fin de chaque test, temps tenu proposé à la validation.
   const title = () => page.textContent('#g-title');
@@ -241,7 +293,7 @@ try {
   check((await page.textContent('#toast')).includes('43 s'), 'temps corrigé à la main');
   await page.click('#g-quit');
   await page.click('#g-quit');
-  await page.waitForSelector('.session');
+  await page.waitForSelector(PLAN);
 
   // Fiche tuto d'un exercice.
   await page.click('.info-btn >> nth=1');
@@ -250,15 +302,16 @@ try {
   await shot('1b-tuto');
   await page.goBack();
   await page.waitForSelector('#sheet', { state: 'hidden' });
-  check(await page.isVisible(`${PLAN} [data-guided]`), 'geste retour : fiche tuto fermée, séance toujours affichée');
+  check(await page.isVisible(`${PLAN} .exercises`), 'geste retour : fiche tuto fermée, séance toujours affichée');
 
-  // Séance guidée : décompte, puis enchaînement automatique.
-  await page.click(`${PLAN} [data-guided]`);
+  // Séance guidée (parcours abdos) : décompte, puis enchaînement automatique.
+  if (!(await page.$eval('.abs-wrap', (el) => el.open))) await page.click('.abs-wrap > summary');
+  await page.click('.abs-wrap [data-guided]');
   await page.waitForSelector('.guided');
   check((await page.textContent('#g-kind')).includes('Prépare'), 'décompte de départ');
   check(!(await page.isVisible('nav')), 'navigation masquée pendant la séance guidée');
   await page.clock.runFor(11000);
-  check((await page.textContent('#g-title')).includes('Inclinaisons de nuque'), 'premier exercice après le décompte');
+  check((await page.textContent('#g-title')).length > 3, 'premier exercice après le décompte');
   check((await page.textContent('#g-next')).length > 3, 'exercice suivant affiché');
   check(/^\d\d:\d\d$/.test(await page.textContent('#g-total')), 'temps global restant');
   await shot('1c-guidee');
@@ -266,13 +319,14 @@ try {
   check((await page.textContent('#g-toggle')) === 'Reprendre', 'pause');
   await page.click('#g-quit');
   await page.click('#g-quit');
-  await page.waitForSelector('.session');
+  await page.waitForSelector(PLAN);
 
-  // Coche un exercice et lance le chrono depuis la séance.
-  await page.check('.exercises input[type=checkbox] >> nth=0');
-  await page.click(`${PLAN} .exercises [data-timer] >> nth=3`);
+  // Coche un exercice et lance le repos depuis la séance.
+  await page.check(`${PLAN} .exercises input[type=checkbox] >> nth=0`);
+  await page.click(`${PLAN} li:has-text("Blocs au niveau") [data-rest]`);
+  check((await page.textContent('#restbar')).includes('03:00'), 'repos de 3 min lancé');
+  await page.click('#restbar .rest-main');
   await page.waitForSelector('.timer-face');
-  check((await page.textContent('#tdisplay')) === '03:00', 'minuteur de repos chargé à 3 min');
   await shot('2-chrono');
 
   // Intervalles : préréglage poutre.
@@ -334,12 +388,12 @@ try {
   await page.click('[data-plan-cart]');
   check((await page.textContent('.cart-list')).includes('Chili'), 'recettes de la semaine cochées pour les courses');
   await page.click('nav [data-go="today"]');
-  check((await page.textContent('.meal-card')).includes('Chili con carne'), 'repas du soir rappelé sur Aujourd\'hui');
+  check((await page.textContent('.meal-line')).includes('Chili con carne'), 'repas du soir rappelé sur Aujourd\'hui');
 
   // Suivi : graphiques et historique.
   await page.click('nav [data-go="stats"]');
   check((await page.$$('svg.chart')).length >= 3, 'graphiques affichés');
-  check((await page.textContent('.tiles')).includes('6b+'), 'niveau cible relevé par la cotation max');
+  check((await page.textContent('.tiles')).includes('6c'), 'niveau cible gardé au niveau de la référence escalade');
   check((await page.textContent('.table-scroll >> nth=1')).includes('Tractions max'), 'tableau des références');
   check((await page.textContent('table.lifts')).includes('Tractions'), 'carnet de charges dans le suivi');
   check((await page.textContent('#main')).includes('Pyramide'), 'pyramide d\'escalade');
@@ -433,9 +487,10 @@ try {
 
   // Un bloc noté sur le téléphone B arrive sur le téléphone A.
   await phoneB.click('nav [data-go="today"]');
-  await phoneB.click('.climbs summary');
+  await phoneB.click('.tiles-row [data-climb-new]');
   await phoneB.selectOption('[data-form="climb"] select[name=level]', '|7a');
-  await phoneB.click('[data-form="climb"] button');
+  await phoneB.click('#sheet label:has(input[name=style][value=flash])');
+  await phoneB.click('[data-form="climb"] button.primary');
   await phoneB.click('.top-settings');
   await phoneB.click('[data-action="cloud-sync"]');
   await synced(phoneB);
